@@ -29,7 +29,7 @@
 #define R_CL_FANINFO2 0x8008ED11
 #endif
 
-/* Clevo fan telemetry: duty from tuxedo_io, RPM from EC RAM. */
+/* Clevo fan telemetry: duty from tuxedo_io when available, RPM from EC RAM. */
 struct cctl_fan_telemetry {
     double cpu_duty_pct, gpu_duty_pct;
     int cpu_rpm, gpu_rpm;
@@ -80,6 +80,27 @@ static inline int cctl_ensure_ec_sys(void)
     return access(CCTL_EC_RAM_PATH, F_OK) == 0 ? 0 : -1;
 }
 
+/* Approximate duty from tachometer RPM on systems without tuxedo_io data.
+ * These anchors come from the tested fan hardware, so keep the estimate
+ * bounded and prefer the driver's direct duty reading whenever available. */
+static inline double cctl_cpu_duty_from_rpm(int rpm)
+{
+    if (rpm <= 0) return 0.0;
+    long long scaled = 29LL * 4340 + ((long long)rpm - 2356) * 71;
+    long long pct = (scaled + 2170) / 4340;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return (double)pct;
+}
+
+static inline double cctl_gpu_duty_from_rpm(int rpm)
+{
+    if (rpm <= 0) return 0.0;
+    long long pct = ((long long)rpm * 100 + 6249 / 2) / 6249;
+    if (pct > 100) pct = 100;
+    return (double)pct;
+}
+
 /* Read both fans from the same two sources used everywhere in cctl.
  * Returns 0 when at least one value was read, -1 when neither source worked.
  * Pass a cached tuxedo fd, or -1 to open and close one here. */
@@ -89,7 +110,6 @@ static inline int cctl_read_fan_telemetry(struct cctl_fan_telemetry *out,
     if (!out) return -1;
     memset(out, 0, sizeof(*out));
 
-    int got_duty = 0;
     int fd = cached_fd >= 0 ? cached_fd : tuxedo_open_clevo();
     if (fd >= 0) {
         int f1 = 0, f2 = 0;
@@ -101,36 +121,36 @@ static inline int cctl_read_fan_telemetry(struct cctl_fan_telemetry *out,
                 out->cpu_temp_c = temp;
                 out->cpu_temp_valid = true;
             }
-            got_duty = 1;
         }
         if (ioctl(fd, R_CL_FANINFO2, &f2) >= 0) {
             out->gpu_duty_pct = ((f2 & 0xFF) * 100.0) / 255.0;
             out->gpu_duty_valid = true;
-            got_duty = 1;
         }
         if (cached_fd < 0) close(fd);
     }
 
     (void)cctl_ensure_ec_sys();
     int ec_fd = open(CCTL_EC_RAM_PATH, O_RDONLY);
-    if (ec_fd < 0) return got_duty ? 0 : -1;
+    if (ec_fd < 0) return (out->cpu_duty_valid || out->gpu_duty_valid) ? 0 : -1;
 
     unsigned char ram[256] = {0};
     ssize_t n = read(ec_fd, ram, sizeof ram);
     close(ec_fd);
-    if (n < 0xD4) return got_duty ? 0 : -1;
+    if (n < 0xD4) return (out->cpu_duty_valid || out->gpu_duty_valid) ? 0 : -1;
 
-    if (!got_duty) {
-        int raw = n >= 0xF5 ? ram[0xF4] : 0;
-        if (raw == 0) raw = ram[0x89];
-        out->cpu_duty_pct = (raw * 100.0) / 255.0;
-        out->cpu_duty_valid = true;
-    }
     unsigned int cpu_raw = ((unsigned int)ram[0xD0] << 8) | ram[0xD1];
     unsigned int gpu_raw = ((unsigned int)ram[0xD2] << 8) | ram[0xD3];
     out->cpu_rpm = cpu_raw ? (int)(CCTL_EC_FAN_RPM_DIVISOR / cpu_raw) : 0;
     out->gpu_rpm = gpu_raw ? (int)(CCTL_EC_FAN_RPM_DIVISOR / gpu_raw) : 0;
     out->rpm_valid = true;
+    if (!out->cpu_duty_valid) {
+        out->cpu_duty_pct = cctl_cpu_duty_from_rpm(out->cpu_rpm);
+        out->cpu_duty_valid = true;
+    }
+    if (!out->gpu_duty_valid) {
+        out->gpu_duty_pct = cctl_gpu_duty_from_rpm(out->gpu_rpm);
+        out->gpu_duty_valid = true;
+    }
     return 0;
 }
 

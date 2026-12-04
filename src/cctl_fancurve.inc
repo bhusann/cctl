@@ -22,6 +22,9 @@
 #ifndef FANCURVE_LOCK_PATH
 #define FANCURVE_LOCK_PATH  "/run/cctl_curve.lock"
 #endif
+#ifndef FANCURVE_STARTUP_ERR_PATH
+#define FANCURVE_STARTUP_ERR_PATH "/run/cctl_curve.startup_error"
+#endif
 #ifndef FANCURVE_MODULE_DIR
 #define FANCURVE_MODULE_DIR "/sys/module"
 #endif
@@ -37,7 +40,10 @@
 #define FANCURVE_START_TIMEOUT_MS  7000
 #define FANCURVE_START_POLL_MS     20
 #define FC_WAIT_EXITED             (-2)
-#define FANCURVE_SLEEP_CLOCK_THRESHOLD_NS 250000000LL
+/* Both clocks tick at the same rate; their offset only changes across a
+ * suspend. A millisecond is enough to reject jitter between the two
+ * clock_gettime() calls without missing a short suspend. */
+#define FANCURVE_SLEEP_CLOCK_THRESHOLD_NS 1000000LL
 #define FANCURVE_MIN_POINTS        2
 #define FANCURVE_MAX_POINTS        16
 #define FANCURVE_MIN_FAN           25
@@ -46,7 +52,6 @@
 #define FANCURVE_MAX_TEMP          95
 #define FANCURVE_HOT_TEMP          95
 #define FANCURVE_RESUME_TEMP       90
-#define FANCURVE_SLEEP_RESUME_TEMP 85
 #define FANCURVE_DEFAULT_HYSTERESIS 3
 #define FANCURVE_DEFAULT_INTERVAL  2000
 #define FANCURVE_MIN_INTERVAL      250
@@ -1325,22 +1330,24 @@ struct fancurve_worker_ctx {
     int tuxedo_fd;
     int sleep_inhibit_fd;
     int sleep_resume_pending;
+    int sleep_inhibitor_retry;
     int sleep_force_apply;
     int sleep_suspended;
     int sleep_monitor_active;
     int sleep_clock_valid;
-    int sleep_clock_resume_seen;
     int64_t sleep_clock_offset_ns;
+    int64_t sleep_inhibitor_retry_after_ns;
     DBusConnection *sleep_bus;
 };
 
 static void fc_log_line(const char *fmt, ...)
     __attribute__((format(printf, 1, 2)));
 static int fc_reopen_drivers(struct fancurve_worker_ctx *ctx);
+static int fc_restore_auto(struct fancurve_worker_ctx *ctx, int allow_reload);
 
 /* CLOCK_BOOTTIME advances during suspend; CLOCK_MONOTONIC does not. Their
  * offset therefore changes only after the machine has actually slept, which
- * lets the temperature fallback distinguish resume from the pre-sleep window. */
+ * lets the worker detect a missed login1 resume signal. */
 static int fc_sleep_clock_offset(int64_t *offset_ns)
 {
     struct timespec boot, mono;
@@ -1351,6 +1358,13 @@ static int fc_sleep_clock_offset(int64_t *offset_ns)
     int64_t mono_ns = (int64_t)mono.tv_sec * 1000000000LL + mono.tv_nsec;
     *offset_ns = boot_ns - mono_ns;
     return 0;
+}
+
+static int64_t fc_monotonic_now_ns(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+    return (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec;
 }
 
 static int fc_sleep_clock_confirms_resume(struct fancurve_worker_ctx *ctx)
@@ -1437,11 +1451,15 @@ static DBusHandlerResult fc_sleep_signal(DBusConnection *connection,
         fc_log_line("suspend requested; releasing fans to EC auto");
         ctx->sleep_clock_valid =
             fc_sleep_clock_offset(&ctx->sleep_clock_offset_ns) == 0;
-        ctx->sleep_clock_resume_seen = 0;
         if (!ctx->sleep_clock_valid)
-            fc_log_line("suspend clock unavailable; temperature fallback waits for login1 resume signal");
+            fc_log_line("suspend clock unavailable; relying on login1 resume signal");
         if (ctx->tuxedo_fd >= 0) {
-            close(ctx->tuxedo_fd); /* The armed driver close hook restores EC auto. */
+            /* Confirm EC auto explicitly before releasing the sleep inhibitor;
+             * do not rely only on the armed driver close hook taking effect. */
+            int auto_rc = fc_restore_auto(ctx, 0);
+            if (auto_rc < 0)
+                fc_log_line("could not confirm EC auto before suspend; relying on driver close hook");
+            close(ctx->tuxedo_fd);
             ctx->tuxedo_fd = -1;
         }
         if (ctx->sleep_inhibit_fd >= 0) {
@@ -1514,7 +1532,7 @@ static int fc_sleep_monitor_process(struct fancurve_worker_ctx *ctx)
             g_fancurve_running = 0;
             return -1;
         }
-        fc_log_line("login1 connection lost during suspend; monitoring temperature fallback");
+        fc_log_line("login1 connection lost during suspend; using suspend clock for resume detection");
         fc_sleep_monitor_cleanup(ctx);
         ctx->sleep_monitor_active = 0;
     }
@@ -1529,20 +1547,48 @@ static int fc_sleep_monitor_process(struct fancurve_worker_ctx *ctx)
             } else {
                 fc_sleep_monitor_cleanup(ctx);
                 ctx->sleep_monitor_active = 0;
-                fc_log_line("login1 unavailable after wake; resuming with temperature fallback only");
+                fc_log_line("login1 unavailable after wake; resuming without suspend notifications");
             }
         } else {
             ctx->sleep_monitor_active = 1;
         }
-        if ((!inhibitor_acquired && ctx->sleep_bus &&
-             fc_sleep_inhibitor_acquire(ctx) < 0) ||
-            fc_reopen_drivers(ctx) < 0) {
+        if (fc_reopen_drivers(ctx) < 0) {
             fc_log_line("could not resume fan control safely; stopping curve");
             g_fancurve_running = 0;
             return -1;
         }
         ctx->sleep_suspended = 0;
-        ctx->sleep_force_apply = 1;
+        if (!inhibitor_acquired && ctx->sleep_bus &&
+            fc_sleep_inhibitor_acquire(ctx) < 0) {
+            /* login1 can still be completing its resume transaction when it
+             * emits PrepareForSleep(false). Keep EC auto until the delay
+             * inhibitor can be reacquired, then restart the curve. */
+            fc_log_line("resume inhibitor is temporarily unavailable; keeping fans in EC auto and retrying");
+            if (fc_restore_auto(ctx, 0) < 0) {
+                fc_log_line("could not restore EC auto while waiting for resume inhibitor");
+                g_fancurve_running = 0;
+                return -1;
+            }
+            ctx->sleep_inhibitor_retry = 1;
+            int64_t now_ns = fc_monotonic_now_ns();
+            ctx->sleep_inhibitor_retry_after_ns =
+                now_ns >= 0 ? now_ns + 1000000000LL : 0;
+        } else {
+            ctx->sleep_force_apply = 1;
+        }
+    }
+
+    if (ctx->sleep_inhibitor_retry && ctx->sleep_bus) {
+        int64_t now_ns = fc_monotonic_now_ns();
+        if (now_ns < 0 || now_ns >= ctx->sleep_inhibitor_retry_after_ns) {
+            if (fc_sleep_inhibitor_acquire(ctx) == 0) {
+                fc_log_line("resume inhibitor reacquired; restarting fan curve");
+                ctx->sleep_inhibitor_retry = 0;
+                ctx->sleep_force_apply = 1;
+            } else if (now_ns >= 0) {
+                ctx->sleep_inhibitor_retry_after_ns = now_ns + 1000000000LL;
+            }
+        }
     }
     return 0;
 }
@@ -1627,6 +1673,65 @@ static int fc_publish_state(const struct fancurve_profile *prof, int sleep_monit
     return 0;
 }
 
+/* daemonize() sends the worker's stderr to /dev/null, so startup failures
+ * are handed back to the parent through a small root-owned file. */
+static void fc_write_startup_error(const char *msg)
+{
+    struct stat sb;
+    if (lstat(FANCURVE_STARTUP_ERR_PATH, &sb) == 0 && S_ISLNK(sb.st_mode)) return;
+    int fd = open(FANCURVE_STARTUP_ERR_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) return;
+    size_t len = strlen(msg);
+    if (len > 512) len = 512;
+    ssize_t ignored = write(fd, msg, len);
+    (void)ignored;
+    close(fd);
+}
+
+static void fc_clear_startup_error(void)
+{
+    unlink(FANCURVE_STARTUP_ERR_PATH);
+}
+
+static char *fc_read_startup_error(void)
+{
+    int fd = open(FANCURVE_STARTUP_ERR_PATH, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return NULL;
+
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || st.st_size > 512) {
+        close(fd);
+        return NULL;
+    }
+
+    char *buf = malloc((size_t)st.st_size + 1);
+    if (!buf) {
+        close(fd);
+        return NULL;
+    }
+
+    size_t total = 0;
+    while (total < (size_t)st.st_size) {
+        ssize_t r = read(fd, buf + total, (size_t)st.st_size - total);
+        if (r > 0) {
+            total += (size_t)r;
+        } else if (r < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    close(fd);
+
+    if (total != (size_t)st.st_size) {
+        free(buf);
+        return NULL;
+    }
+    buf[total] = '\0';
+    return buf;
+}
+
 static int fc_worker_begin(struct fancurve_worker_ctx *ctx,
                            const struct fancurve_profile *prof)
 {
@@ -1638,19 +1743,28 @@ static int fc_worker_begin(struct fancurve_worker_ctx *ctx,
     ctx->tuxedo_fd = tuxedo_open_clevo();
     if (ctx->tuxedo_fd < 0 || fc_arm_auto_on_close(ctx->tuxedo_fd) != 0) {
         cctl_stream_fprintf(stderr, "cctl: driver lacks fan-auto-on-close safety; refusing to start fan curve\n");
+        fc_write_startup_error("driver lacks fan-auto-on-close safety; refusing to start fan curve");
         goto fail;
     }
 
     if (fc_sleep_monitor_init(ctx) < 0) {
         fc_sleep_monitor_cleanup(ctx);
         ctx->sleep_monitor_active = 0;
-        fc_log_line("suspend auto-restore unavailable; curve will continue without login1 support");
+        const char *allow = getenv("CCTL_FANCURVE_ALLOW_NO_LOGIND");
+        if (!allow || strcmp(allow, "1") != 0) {
+            fc_log_line("no login1 sleep manager; refusing to start without suspend safety");
+            fc_write_startup_error("no login1-compatible sleep manager; suspend auto-restore is unavailable. "
+                                   "Set CCTL_FANCURVE_ALLOW_NO_LOGIND=1 to start anyway.");
+            goto fail;
+        }
+        fc_log_line("suspend auto-restore unavailable; starting anyway (override set)");
     } else {
         ctx->sleep_monitor_active = 1;
     }
 
     if (fc_publish_state(prof, ctx->sleep_monitor_active) < 0)
         goto fail;
+    fc_clear_startup_error();
     return 0;
 
 fail:
@@ -1854,29 +1968,24 @@ static void fc_worker(const struct fancurve_profile *prof)
         if (fc_sleep_monitor_process(&ctx) < 0) break;
         if (ctx.sleep_suspended) {
             /* PrepareForSleep(true) can arrive well before firmware enters
-             * sleep. Only enable the temperature fallback once the Linux
-             * suspend-aware clock confirms that the machine actually slept. */
-            if (!ctx.sleep_clock_resume_seen &&
-                fc_sleep_clock_confirms_resume(&ctx)) {
-                ctx.sleep_clock_resume_seen = 1;
-                fc_log_line("clock confirms system resumed; temperature fallback active");
+             * sleep. The suspend-aware clock only advances while the machine
+             * is asleep, and this loop is frozen during suspend, so any
+             * measurable offset change means we are back after a resume.
+             * Reclaim the curve immediately: waiting for a high temperature
+             * would leave a cool machine stuck permanently in EC auto if the
+             * login1 resume signal was lost. */
+            if (fc_sleep_clock_confirms_resume(&ctx)) {
+                fc_log_line("clock confirms system resumed; resuming fan curve");
+                ctx.sleep_resume_pending = 1;
+                if (fc_sleep_monitor_process(&ctx) < 0) break;
+                continue;
             }
 
-            /* Keep EC auto while polling for a missed resume notification. */
-            int cpu = -1, gpu = -1;
-            if (ctx.sleep_clock_resume_seen &&
-                fc_read_temps(ctx.tuxedo_fd, &cpu, &gpu) == 0) {
-                int temp = cpu > gpu ? cpu : gpu;
-                fc_log_line("EC auto monitor CPU=%dC GPU=%dC -> control=%dC",
-                            cpu, gpu, temp);
-                if (temp > FANCURVE_SLEEP_RESUME_TEMP) {
-                    fc_log_line("temperature fallback: %dC > %dC; resuming curve",
-                                temp, FANCURVE_SLEEP_RESUME_TEMP);
-                    ctx.sleep_resume_pending = 1;
-                    if (fc_sleep_monitor_process(&ctx) < 0) break;
-                    continue;
-                }
-            }
+            if (fc_worker_sleep_ms(1000, &ctx) < 0) break;
+            continue;
+        }
+        if (ctx.sleep_inhibitor_retry) {
+            /* Do not take fan control until the next suspend is protected. */
             if (fc_worker_sleep_ms(1000, &ctx) < 0) break;
             continue;
         }
@@ -2107,6 +2216,7 @@ static int fc_start(const struct fancurve_profile *prof)
     }
     close(fd);
 
+    fc_clear_startup_error();
     pid_t pid = daemonize();
     if (pid < 0)
         return fail("failed to spawn fan-curve daemon");
@@ -2115,11 +2225,16 @@ static int fc_start(const struct fancurve_profile *prof)
         int sleep_monitor_active = -1;
         int wait_rc = fc_wait_for_worker(pid, prof, &sleep_monitor_active);
         if (wait_rc < 0) {
+            char *reason = wait_rc == FC_WAIT_EXITED ? fc_read_startup_error() : NULL;
             if (wait_rc != FC_WAIT_EXITED)
                 kill(pid, SIGTERM);
-            return fail(wait_rc == FC_WAIT_EXITED
-                        ? "fan-curve daemon exited during startup"
-                        : "fan-curve daemon failed to start");
+            int rc = (reason && *reason)
+                     ? fail("%s", reason)
+                     : fail(wait_rc == FC_WAIT_EXITED
+                            ? "fan-curve daemon exited during startup"
+                            : "fan-curve daemon failed to start");
+            free(reason);
+            return rc;
         }
         cctl_stream_printf("Started fan curve '%s' [PID %d]\n", prof->name, (int)pid);
         if (sleep_monitor_active == 0)

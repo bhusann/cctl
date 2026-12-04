@@ -42,9 +42,9 @@
 #include <grp.h>
 #include <dbus/dbus.h>
 
-#define CCTL_VERSION      "5.5.2"
+#define CCTL_VERSION      "5.5.3"
 #ifndef CCTL_MICROVERSION
-#define CCTL_MICROVERSION 100160
+#define CCTL_MICROVERSION 100161
 #endif
 
 

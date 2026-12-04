@@ -132,6 +132,11 @@ limits and do not prove that a limit caused throttling.
   example wattages; limits vary by profile and hardware.
 - On the tested EC, the GPU fan duty in `FANINFO1` is stuck near 15%. Read GPU
   duty from the low byte of `FANINFO2` instead.
+- If the `tuxedo_io` duty readings are unavailable, status estimates duty from
+  EC tachometer RPM instead of treating EC byte `0xF4` as a duty value. CPU
+  estimates use the measured anchors 2356 RPM = 29% and 6696 RPM = 100%; GPU
+  estimates scale linearly to 100% at 6249 RPM. These are hardware-specific
+  approximations, clamped to 0–100%; direct `tuxedo_io` readings remain preferred.
 
 ## Fan Control
 
@@ -230,20 +235,22 @@ under `/var/lib/cctl/fancurves/`.
   Manual fan duties are not captured, and snapshots do not start automatically
   at boot.
 - The worker listens for login1 `PrepareForSleep` signals over the system D-Bus
-  and holds a delay inhibitor while active. On suspend it closes its armed
-  `tuxedo_io` descriptor, triggering the driver's EC-auto close recovery; on
-  resume it reacquires the inhibitor, reopens the driver, arms close recovery
-  again, and forces a fresh curve write. This works with systemd-logind or
-  elogind regardless of init system. If no login1-compatible manager is
-  available, the curve runs without suspend auto-restore and cctl notes that
-  when starting it.
-- After a suspend request, the worker stays in EC auto and polls temperatures
-  without writing fan duty. While the machine is actually suspended, user space
-  cannot run; polling continues once execution resumes. If the login1 wake
-  signal was missed, the worker resumes the curve when a valid CPU/GPU reading
-  exceeds `FANCURVE_SLEEP_RESUME_TEMP` (85 C). If the worker exits entirely,
-  the driver's close recovery leaves fans in EC auto; no detached worker can
-  resume after process exit.
+  and holds a delay inhibitor while active. On suspend it restores EC auto
+  explicitly, then closes its armed `tuxedo_io` descriptor so the driver's
+  close recovery runs as a second line of defence; on resume it reacquires the
+  inhibitor, reopens the driver, arms close recovery again, and forces a fresh
+  curve write. This works with systemd-logind or elogind regardless of init
+  system. If no login1-compatible manager is available, cctl refuses to start
+  a curve; `CCTL_FANCURVE_ALLOW_NO_LOGIND=1` opts into running without suspend
+  auto-restore on such systems.
+- After a suspend request, the worker stays in EC auto without writing fan duty.
+  While the machine is actually suspended, user space cannot run; the first
+  observation after resume is therefore known to be post-suspend. If the login1
+  wake signal was lost, a change in `CLOCK_BOOTTIME - CLOCK_MONOTONIC` resumes
+  the curve immediately, regardless of temperature. If the clock is
+  unavailable, the worker relies on login1's resume signal. If the worker exits
+  entirely, the driver's close recovery leaves fans in EC auto; no detached
+  worker can resume after process exit.
 - On the tested EC, the CPU fan-info temperature may read `1 C` immediately
   after resume. Treat that reading as invalid and use the CPU hwmon fallback
   before selecting the hottest temperature for the curve.
