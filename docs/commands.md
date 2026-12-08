@@ -40,7 +40,7 @@ Effect presets (single zone): `breathe` `breathe-cycle` `cycle` `flash` `flash-c
 ### Fan Control
 ```bash
 cctl fan auto|max               # Both fans: EC automatic / 100% full speed
-cctl fan silent [--nosafe]      # Quiet mode (forces silent/eco profile first; bypass with --nosafe)
+cctl fan silent [--nosafe]      # Quiet mode (forces silent profile first; bypass with --nosafe)
 cctl fan <pct> --nosafe         # Set both fans to duty cycle (25-100%, requires --nosafe)
 cctl fan cpu|gpu <pct> --nosafe # Set individual fan duty (requires --nosafe)
 cctl fan cpu|gpu auto           # Restore individual fan to automatic EC control (independent)

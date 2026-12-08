@@ -489,7 +489,7 @@ static int legacy_fan_auto(int fan_idx)
  *   GPU=1(quiet), turbo=OFF, governor=powersave, EPP=balance_power,
  *   display=auto, OEM defaults (PL1=15W, PL2=30W, GPU 70W)
  *
- * silent (eco alias):
+ * silent:
  *   GPU=0(silent), turbo=OFF, governor=powersave, EPP=power,
  *   display=auto
  *
@@ -735,7 +735,7 @@ static int validate_user_profiles_text(const char *text, char *err,
             return -1;
         }
         if (parsed > 0) {
-            int duplicate = strcmp(profile.name, "eco") == 0;
+            int duplicate = 0;
             for (size_t i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]); i++)
                 if (strcmp(PROFILES[i].name, profile.name) == 0)
                     duplicate = 1;
@@ -777,7 +777,6 @@ static void load_user_profiles(void)
                                     parse_error, sizeof(parse_error)) != 1)
             continue;
         int duplicate = 0;
-        if (strcmp(profile.name, "eco") == 0) duplicate = 1; /* reserved alias for built-in silent */
         for (size_t i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]); i++)
             if (strcmp(PROFILES[i].name, profile.name) == 0) duplicate = 1;
         for (int i = 0; i < user_profile_count; i++)
@@ -836,7 +835,7 @@ static void profile_table_row(const char *color, int name_width, const char *nam
 static void print_profile_table(void)
 {
     int show_rr = has_display_support();
-    size_t name_width = strlen("silent/eco");
+    size_t name_width = strlen("silent");
     for (size_t i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]); i++) {
         size_t len = strlen(PROFILES[i].name);
         if (len > name_width) name_width = len;
@@ -859,10 +858,9 @@ static void print_profile_table(void)
            show_rr ? " ───────" : "", C_RST);
     for (size_t i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]); i++) {
         const struct profile_def *p = &PROFILES[i];
-        const char *display_name = strcmp(p->name, "silent") == 0 ? "silent/eco" : p->name;
         char ec_code[8], rr_buf[16];
         snprintf(ec_code, sizeof(ec_code), "%d", p->gpu_profile);
-        profile_table_row(prof_color_str(p->color), (int)name_width, display_name,
+        profile_table_row(prof_color_str(p->color), (int)name_width, p->name,
                           ec_code,
                           p->turbo ? "ON" : "OFF",
                           p->gov,
@@ -899,9 +897,6 @@ static void print_profile_table(void)
 
 static const struct profile_def *find_profile(const char *name)
 {
-    /* Keep the former built-in name working as an alias. */
-    if (strcmp(name, "eco") == 0)
-        name = "silent";
     for (size_t i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]); i++) {
         if (strcmp(PROFILES[i].name, name) == 0)
             return &PROFILES[i];

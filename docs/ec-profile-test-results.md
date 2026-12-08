@@ -77,6 +77,6 @@ Because the governor changes only the frequency *policy*, while EPP changes the
 actual performance target, every built-in profile uses governor `powersave` and
 expresses its intent through EPP — `max` and `cpuperf` with `performance`,
 `balanced` with `balance_performance`, `powersave` with `balance_power`, and
-`silent/eco` with `power`. `cctl status` still reports a profile as
+`silent` with `power`. `cctl status` still reports a profile as
 **aggressive** when a custom profile pairs governor `performance` with EPP
 `performance`, and **non-aggressive** for the dynamic `powersave` pairing.

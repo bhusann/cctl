@@ -57,7 +57,7 @@ cctl fan max        # Request full fan speed
 Manual fixed-duty fan control is experimental and hidden until `cctl options experimental-fan on`. It ignores temperature and can overheat; use it only on explicit request and stop any active curve first. Turning it off restores both fans to EC auto first (unless a fan curve is running). After opting in:
 
 ```sh
-cctl fan silent [--nosafe]          # Quiet mode; applies silent/eco unless --nosafe
+cctl fan silent [--nosafe]          # Quiet mode; applies silent unless --nosafe
 cctl fan <pct> --nosafe             # Both fans, 25-100%
 cctl fan cpu|gpu <pct> --nosafe     # One fan, 25-100%
 cctl fan cpu|gpu auto               # Restore one fan to EC auto
@@ -118,7 +118,7 @@ Each non-comment row uses 5, 7, or 8 whitespace-separated fields:
 name ec_code turbo governor epp [pl1_watts pl2_watts [refresh_rate]]
 ```
 
-- `name`: max 31 characters from `A-Za-z0-9_-`; unique and not a built-in or `eco`. At most 32 custom profiles.
+- `name`: max 31 characters from `A-Za-z0-9_-`; unique and not a built-in profile. At most 32 custom profiles.
 - `ec_code`: 0-3 or `skip`; `turbo`: 0/1 or `skip`.
 - `governor` and `epp`: values from `cctl gov` and `cctl epp`, or `skip`.
 - `pl1_watts`: 1-45W, or up to 90W with EC code 2 or EC `skip`; `pl2_watts`: 1-115W and greater than PL1. Use `skip` to leave limits unchanged.

@@ -334,7 +334,7 @@ static int editconf_install_helper(const char *src, uid_t owner)
 #define EDITCONF_RULES \
     "# Custom profiles: one profile per line; use 'skip' to leave a setting unchanged.\n" \
     "# Fields: name ec_profile_code turbo governor epp [pl1_watts pl2_watts [refresh_rate]]\n" \
-    "# name: letters, numbers, hyphen, or underscore; max 31; unique; not a built-in or 'eco'.\n" \
+    "# name: letters, numbers, hyphen, or underscore; max 31; unique; not a built-in profile.\n" \
     "# ec_profile_code: 0-3 or 'skip'. turbo: 0, 1, or 'skip'.\n" \
     "# governor/epp: a value from 'cctl gov'/'cctl epp', or 'skip'.\n" \
     "# pl1_watts: 1-45 W (90 W with EC code 2 or EC 'skip'), or 'skip' to leave unchanged.\n" \
@@ -768,9 +768,7 @@ static int cmd_set_impl(int argc, char **argv)
         cctl_stream_fprintf(stderr, "Error: Unknown profile '%s'\n", profile);
         cctl_stream_fprintf(stderr, "Valid profiles: ");
         for (size_t i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]); i++) {
-            const char *name = strcmp(PROFILES[i].name, "silent") == 0
-                             ? "silent/eco" : PROFILES[i].name;
-            cctl_stream_fprintf(stderr, "%s%s", name,
+            cctl_stream_fprintf(stderr, "%s%s", PROFILES[i].name,
                     i + 1 < sizeof(PROFILES) / sizeof(PROFILES[0]) ? ", " : "\n");
         }
         for (int i = 0; i < user_profile_count; i++)
@@ -780,8 +778,7 @@ static int cmd_set_impl(int argc, char **argv)
     }
 
     if (dry_run) {
-        stream_printf(STREAM_DELAY_US, "Dry run: profile %s\n",
-                      strcmp(p->name, "silent") == 0 ? "silent/eco" : p->name);
+        stream_printf(STREAM_DELAY_US, "Dry run: profile %s\n", p->name);
         if (p->gpu_profile >= 0)
             stream_printf(STREAM_DELAY_US, "  EC profile code: %s (%d)\n", gpu_profile_name(p->gpu_profile), p->gpu_profile);
         else stream_printf(STREAM_DELAY_US, "  EC profile code: --\n");
@@ -916,7 +913,7 @@ static int cmd_fan(int argc, char **argv)
         cctl_stream_printf("  %s%-18s%s Automatic EC fan control for both fans\n", C_CYN, "auto", C_RST);
         cctl_stream_printf("  %s%-18s%s Full 100%% fan speed\n", C_CYN, "max", C_RST);
         if (experimental_enabled) {
-            cctl_stream_printf("  %s%-18s%s Quiet mode (forces silent/eco profile; bypass with --nosafe)\n", C_CYN, "silent", C_RST);
+            cctl_stream_printf("  %s%-18s%s Quiet mode (forces silent profile; bypass with --nosafe)\n", C_CYN, "silent", C_RST);
             cctl_stream_printf("  %s%-18s%s Set both fans to duty 25-100%% (requires --nosafe)\n", C_CYN, "<pct>", C_RST);
             cctl_stream_printf("  %s%-18s%s Set CPU fan duty (25-100%% --nosafe) or 'auto'\n", C_CYN, "cpu <pct|auto>", C_RST);
             cctl_stream_printf("  %s%-18s%s Set GPU fan duty (25-100%% --nosafe) or 'auto'\n", C_CYN, "gpu <pct|auto>", C_RST);
@@ -993,7 +990,7 @@ static int cmd_fan(int argc, char **argv)
         rc = fan_max_all();
     } else if (strcmp(mode, "silent") == 0) {
         if (!nosafe) {
-            stream_printf(STREAM_DELAY_US, "Applying: silent/eco profile (safety default for silent fans; use --nosafe to bypass)...\n");
+            stream_printf(STREAM_DELAY_US, "Applying: silent profile (safety default for silent fans; use --nosafe to bypass)...\n");
             profile_silent();
         }
         stream_printf(STREAM_DELAY_US, "Setting both fans to SILENT...\n");

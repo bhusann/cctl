@@ -70,9 +70,6 @@ Specifically designed for the **Colorful Evol P15** series (Clevo/TUXEDO chassis
    cctl status                # view all current settings
    ```
 
-> [!NOTE]
-> A community graphical frontend fork is available at [NightEXP34/cctl-gui](https://github.com/NightEXP34/cctl-gui).
-
 ## Updating cctl
 
 1. Download the latest `cctl` binary from the [official Releases page](https://github.com/bhusann/cctl/releases).
@@ -129,11 +126,11 @@ max        2       ON     powersave    performance         90/115W + GPU 100W  -
 cpuperf    3       ON     powersave    performance         45/115W             --
 balanced   3       ON     powersave    balance_performance 45/115W             --
 powersave  1       OFF    powersave    balance_power       15/30W              lowest
-silent/eco 0       OFF    powersave    power               15/30W              --
+silent     0       OFF    powersave    power               15/30W              --
 ```
 
 > [!NOTE]
-> The built-in `powersave` profile and `silent/eco` leave fan control unchanged. `powersave` also selects the lowest supported internal display refresh rate under X11 (e.g. 40 Hz) to maximize battery runtime. You can adjust the refresh rate anytime using `cctl rr`.
+> The built-in `powersave` profile and `silent` leave fan control unchanged. `powersave` also selects the lowest supported internal display refresh rate under X11 (e.g. 40 Hz) to maximize battery runtime. You can adjust the refresh rate anytime using `cctl rr`.
 
 > [!CAUTION]
 > Silent fan mode and manual fan duty may keep fans quiet or fixed regardless of

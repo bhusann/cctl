@@ -5,7 +5,7 @@
  * Run:     cctl cpumon [--json] [--live] [--interval SEC]
  *          Press q or Ctrl-C to quit the visual monitor.
  *
- * Needs a terminal of at least 118x36 with truecolor + UTF-8.
+ * Needs a terminal of at least 118x30 with truecolor + UTF-8.
  *
  * ---------------------------------------------------------------------------
  * LIVE DATA SOURCES (all plain file reads, nothing is spawned)

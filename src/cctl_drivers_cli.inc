@@ -572,7 +572,7 @@ static const struct command commands[] = {
     { "fancurve",       0, cmd_fancurve,        SEC_FAN,       "[action] [name]",                  "Manage fan curves (alias: fanc; no arg: status & help)", NULL },
 
     /* Experimental fan controls */
-    { "fan",            0, cmd_fan,             SEC_EXPERIMENTAL, "silent [--nosafe]",                 "Quiet mode; applies silent/eco profile unless --nosafe", NULL },
+    { "fan",            0, cmd_fan,             SEC_EXPERIMENTAL, "silent [--nosafe]",                 "Quiet mode; applies silent profile unless --nosafe", NULL },
     { "fan",            0, cmd_fan,             SEC_EXPERIMENTAL, "<pct> --nosafe",                    "Set both fans to duty (25-100%)", NULL },
     { "fan",            0, cmd_fan,             SEC_EXPERIMENTAL, "cpu|gpu <pct> --nosafe",             "Set individual fan duty (25-100%)", NULL },
     { "fan",            0, cmd_fan,             SEC_EXPERIMENTAL, "cpu|gpu auto",                      "Restore individual fan to auto", NULL },
