@@ -148,10 +148,10 @@ static int webcam_set(int enabled)
     }
 
     /* Fallback: unbind/bind the camera's INTERFACES on uvcvideo.
-     * Writing the device name to drivers/usb/{bind,unbind} was a silent
-     * no-op: that is the generic USB *device* driver — the interfaces stay
-     * claimed by uvcvideo and the camera keeps streaming either way.
-     * The disable switch is unbinding e.g. "1-8:1.0" from uvcvideo. */
+     * The generic USB *device* driver's drivers/usb/{bind,unbind} is a
+     * silent no-op here: the interfaces stay claimed by uvcvideo and the
+     * camera keeps streaming either way. The disable switch is unbinding
+     * e.g. "1-8:1.0" from uvcvideo. */
     char *usb_id = find_webcam_usb_id();
     if (!usb_id) {
         cctl_stream_fprintf(stderr, "Error: No webcam USB device found\n");
@@ -415,7 +415,7 @@ static int is_internal_panel(const char *output)
 static int query_display_info(struct display_info *info)
 {
     /* No fabricated fallbacks: every field must come from a real xrandr
-     * parse. The old hardcoded defaults (eDP-1 / 2560x1440 / 60.00) made
+     * parse. Hardcoded defaults (eDP-1 / 2560x1440 / 60.00) would make
      * `status`/`rr` show and act on invented values whenever parsing found
      * nothing — most visibly under XWayland. */
     memset(info, 0, sizeof(*info));
@@ -942,8 +942,8 @@ static int cpu_list_contains(const char *list, int cpu)
     return 0;
 }
 
-/* Detect E-cores from the kernel's hybrid CPU lists. The frequency heuristic
- * used previously misclassified low-clocked P-cores and non-hybrid systems. */
+/* Detect E-cores from the kernel's hybrid CPU lists. Frequency-based
+ * classification misclassifies low-clocked P-cores and non-hybrid systems. */
 static int is_cpu_e_core(int cpu_num)
 {
     static int8_t e_core_cache[256];
@@ -968,7 +968,8 @@ static int is_cpu_e_core(int cpu_num)
 }
 
 /* Pin current process to up to 2 E-cores (keeps off P-cores on hybrid CPUs).
- * Only useful for long-running loops (monitor, kbe daemon); not every launch. */
+ * Only useful for long-running worker loops (fan-curve worker, kbe daemon);
+ * not every launch. */
 static void pin_to_e_cores(void)
 {
     cpu_set_t cpuset;
@@ -1070,8 +1071,9 @@ static int status_sysfs_tcc_offset(int *offset)
     return rc;
 }
 
-/* Read the active TCC offset from the DPTF sysfs attribute first. If it is
- * absent or has an unrecognized value, fall back to IA32_TEMPERATURE_TARGET. */
+/* Fallback: read the active TCC offset and PROCHOT temperature from
+ * IA32_TEMPERATURE_TARGET. cctl_live_ec_state() calls this only when the
+ * DPTF sysfs attribute is absent or unrecognized. */
 static int status_msr_tcc_offset(int *offset, int *prochot_c)
 {
     status_ensure_msr_module();

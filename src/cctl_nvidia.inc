@@ -1006,9 +1006,9 @@ static int cmd_nvidia_impl(int argc, char **argv)
     const struct nvidia_clk_target *clk_tgt = nvidia_find_clk_target(action);
 
 #ifndef CCTL_NVIDIA
-    /* Module/GPU-toggle commands exist only in the private build. In this
-     * build they are treated as ordinary unknown actions — the private
-     * build's name must never appear in public output. */
+    /* Module/GPU-toggle commands exist only in the experimental build. In
+     * this build they are treated as ordinary unknown actions — the
+     * experimental build's name must never appear in public output. */
     if (strcmp(action, "on") == 0 || strcmp(action, "off") == 0 ||
         strcmp(action, "load") == 0 || strcmp(action, "loadgame") == 0 ||
         strcmp(action, "unload") == 0 || strcmp(action, "status") == 0) {

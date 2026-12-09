@@ -1,7 +1,7 @@
 /*
  * cctl_gpumon.c - live terminal NVIDIA monitor, invoked by `cctl gpumon`.
- * The framebuffer, drawing functions, and visual layout are shared with the
- * standalone prototype; hardware data comes from cctl-compatible sources.
+ * The framebuffer and drawing primitives are shared with the CPU monitor via
+ * cctl_monitor_common.h; hardware data comes from cctl-compatible sources.
  *
  * Needs a truecolor + UTF-8 terminal.
  *   100x26 or larger  full view. Bigger windows scale the whole picture up

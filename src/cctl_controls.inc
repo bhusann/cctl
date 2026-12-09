@@ -327,8 +327,8 @@ static int set_gpu_profile(int profile)
  * - Both fans duty: tuxedo_io ioctl W_CL_FANSPEED (packed raw1 | raw2<<8)
  * - Individual fan duty: direct EC port I/O (cmd 0x99) — leaves the other
  *   fan on its automatic thermal curve without locking it
- * - Max mode: tuxedo_io 100% duty, with legacy direct EC mode fallback
- * - Silent mode: legacy direct EC port I/O (cmd 0x98 mode + cmd 0x99)
+ * - Max mode: tuxedo_io 100% duty, with direct EC mode as fallback
+ * - Silent mode: direct EC port I/O (cmd 0x98 mode + cmd 0x99)
  * ======================================================================== */
 
 #define FAN_CPU 1
@@ -469,7 +469,7 @@ static int legacy_fan_auto(int fan_idx)
  * PROFILES
  * ========================================================================
 
- * Profiles from the Rust codebase (profiles.rs):
+ * Built-in profiles:
  *
  * max (perf_gpu):
  *   GPU=2(performance), turbo=ON, governor=powersave, EPP=performance,
@@ -487,7 +487,7 @@ static int legacy_fan_auto(int fan_idx)
  *
  * powersave:
  *   GPU=1(quiet), turbo=OFF, governor=powersave, EPP=balance_power,
- *   display=auto, OEM defaults (PL1=15W, PL2=30W, GPU 70W)
+ *   display=lowest, EC code defaults (15/30W TDP, GPU 70W); RAPL unchanged
  *
  * silent:
  *   GPU=0(silent), turbo=OFF, governor=powersave, EPP=power,

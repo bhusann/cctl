@@ -13,7 +13,7 @@
  *   below 60x16       "terminal too small" notice.
  *
  * ---------------------------------------------------------------------------
- * LIVE DATA SOURCES (all plain file reads, nothing is spawned)
+ * LIVE DATA SOURCES (direct file reads/ioctls, no subprocesses)
  *   /proc/stat                                   per-thread + total utilisation
  *   /sys/devices/system/cpu/cpuN/cpufreq/...     per-core frequency and limits
  *   /sys/devices/cpu_core/cpus, cpu_atom/cpus    P-core / E-core split (hybrid Intel)

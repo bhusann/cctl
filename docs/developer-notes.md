@@ -59,9 +59,8 @@ governor/EPP; it is not a separately stored EC mode. The runtime state file
 does not contain an EC profile code.
 
 The profile names, TCC offsets, and trip temperatures above are specific to
-the tested EC and CPU. The load-test README uses the live
-`tcc_offset_degree_celsius` value; P-core and E-core frequencies there are in
-MHz.
+the tested EC and CPU. The load-test results document records the per-code
+offsets and lists P-core and E-core frequencies in MHz.
 
 ### `cpumon` thermal state
 

@@ -1245,8 +1245,9 @@ static int fc_gpu_temp_nvidia(void)
     return (int)temp;
 }
 
-/* Hottest valid fan-sensor temperature. This EC can report a transient 1 C
- * CPU reading around resume; treat it as invalid and try CPU hwmon instead. */
+/* Read the CPU and GPU fan-sensor temperatures. This EC can report a
+ * transient 1 C CPU reading around resume; treat it as invalid and try CPU
+ * hwmon instead. */
 static int fc_read_temps(int fd, int *cpu, int *gpu)
 {
     int c = -1, g = -1;

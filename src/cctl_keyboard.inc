@@ -288,7 +288,7 @@ static long proc_starttime(pid_t pid)
     buf[n] = '\0';
     /* comm sits inside parentheses and may contain spaces/parens, so parse
      * from the LAST ')' onward. Fields after that: state(3), ppid(4), ...
-     * starttime is field 22 → the 19th token after the paren. */
+     * starttime is field 22 → the 20th token after the paren. */
     char *rp = strrchr(buf, ')');
     if (!rp || !rp[1]) return -1;
     char *p = rp + 1;

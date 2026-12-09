@@ -247,7 +247,7 @@ enum run_flags {
     RUN_RAW     = 1 << 2, /* inherit raw stdout/stdin (e.g. interactive editors) */
 };
 
-/* Unified process spawner: replaces run_cmd, run_cmd_silent, popen, system, and fork/pipe.
+/* Unified process spawner used by all external commands.
  * Returns process exit code (0 on success, non-zero or -1 on failure). */
 static int run(char *const argv[], int flags, char *out, size_t out_sz)
 {
@@ -1352,7 +1352,7 @@ static int mux_switch(int noconfirm)
     return 0;
 }
 
-/* Iterate /sys/devices/system/cpu/cpuN/<file> for all online CPUs */
+/* Iterate /sys/devices/system/cpu/cpuN/<file> for every CPU in sysfs */
 static int write_to_all_cpus(const char *suffix, const char *value)
 {
     DIR *d = opendir("/sys/devices/system/cpu");

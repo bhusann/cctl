@@ -178,8 +178,10 @@ startup service. `cctl fancurve start <name>` and `cctl kbe <effect>` are
 exceptions: each starts a detached worker that runs until stopped or the system
 shuts down. When a compatible login manager provides sleep notifications, the
 fan-curve worker returns fan control to the laptop before sleep and resumes the
-curve after wake. If the wake notification is missed, it can resume curve
-control when a monitored temperature rises above 85 °C. See the
+curve after wake. If the wake notification is missed, it detects the completed
+sleep through a suspend-aware clock and resumes the curve immediately,
+regardless of temperature. After a thermal safety handoff, the curve resumes
+once the monitored temperature drops below 90 °C. See the
 [Fan Curves guide](docs/commands.md#fan-curves) for details. Stop the keyboard
 effect with `cctl kbe stop`.
 
@@ -200,7 +202,7 @@ boot unless your startup setup restores a snapshot containing one.
 ## Build
 
 ```bash
-make                # Standard build (profiles, fans, display, battery, nvidia clock/power)
+make                # Standard build (profiles, fans, display, battery, nvidia clock/memclock)
 make install        # Build and install through cctl's installer
 ```
 

@@ -1,4 +1,5 @@
-/* Shared CPU temperature and fan telemetry used by status and GPU monitor. */
+/* Shared memory and CPU temperature helpers used by keyboard effects,
+ * fan-curve safety, and kbe status. */
 
 #include "cctl_shared.h"
 

@@ -46,6 +46,8 @@ cctl fan cpu|gpu <pct> --nosafe # Set individual fan duty (requires --nosafe)
 cctl fan cpu|gpu auto           # Restore individual fan to automatic EC control (independent)
 ```
 
+`silent`, manual fan duty, and per-fan `auto` require `cctl options experimental-fan on`; `cctl fan auto` and `cctl fan max` are always available.
+
 ### Fan Curves
 
 Fan curves adjust both fans as the laptop heats up. Create a curve, fill in its
@@ -120,8 +122,10 @@ speeds are not included. Curves still run only for the current boot and do not
 start automatically at boot.
 When a login manager supports sleep notifications, cctl returns fans to
 automatic control before sleep and resumes the curve after wake. If the wake
-notification is missed, cctl keeps EC automatic control and resumes the curve
-if a monitored temperature rises above 85 °C.
+notification is missed, it detects the completed sleep through a suspend-aware
+clock and resumes the curve immediately, regardless of temperature. After a
+thermal safety handoff, the curve resumes once the temperature drops below
+90 °C.
 
 ### GPU MUX Switching
 Switches between **MSHybrid** (iGPU + dGPU) and **dGPU** (NVIDIA GPU only). A reboot is required to apply the change.

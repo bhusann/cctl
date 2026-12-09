@@ -2,7 +2,8 @@
  * DISPLAY SCALING (xrandr --scale-from)
  * ======================================================================== */
 
-/* Implemented with the driver archive helpers in cctl_drivers_cli.inc. */
+/* Defined in cctl_drivers_cli.inc, which is included after this file;
+ * declared here for cmd_install(). */
 static int drivers_cache_warm(const char *binary_path, int *stale_cache);
 
 static int scale_set(const char *resolution)
@@ -1558,13 +1559,9 @@ static int cmd_bat(int argc, char **argv)
         return 0;
     }
 
-    /* Standard mode ignores custom charge thresholds. Keep "max" as a
-     * deprecated alias so existing scripts still work. */
-    if ((strcmp(argv[2], "standard") == 0 || strcmp(argv[2], "max") == 0) && argc == 3) {
+    /* Standard mode ignores custom charge thresholds. */
+    if (strcmp(argv[2], "standard") == 0 && argc == 3) {
         require_root(argc, argv);
-        if (strcmp(argv[2], "max") == 0)
-            cctl_stream_fprintf(stderr, "%sDeprecated:%s use 'cctl bat standard' instead of 'cctl bat max'.\n",
-                    C_YLW, C_RST);
         int rc = bat_set_charge_type("Standard");
         if (rc == 0)
             cctl_stream_printf("  Set battery charge mode: Standard\n");
