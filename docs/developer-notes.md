@@ -17,6 +17,10 @@ otherwise, hardware observations refer to the tested Colorful Evol P15.
   target enables the optional NVIDIA management commands with `CCTL_NVIDIA`.
   Building requires `pkg-config` and the `dbus-1` development library for
   fan-curve suspend notifications; this does not require systemd as PID 1.
+- `cctl --am` prints `SKILL.md`, which `src/cctl_skill.inc` embeds verbatim at
+  compile time with the assembler's `.incbin` directive. There is no generated
+  file to keep in sync and no Python dependency; `SKILL.md` is a Makefile
+  prerequisite, so editing it rebuilds the binary.
 - `src/cctl_fancurve.inc` is included before snapshot and command handlers;
   its private worker and state helpers are available to those subsystems.
 

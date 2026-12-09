@@ -714,7 +714,7 @@ static void print_help_command(const struct command *cmd,
 
 static void print_agent_skill(void)
 {
-    fwrite(cctl_skill_md, 1, sizeof(cctl_skill_md) - 1, stdout);
+    fwrite(cctl_skill_md, 1, (size_t)(cctl_skill_md_end - cctl_skill_md), stdout);
     fflush(stdout);
 }
 

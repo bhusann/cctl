@@ -3,7 +3,12 @@
  * The framebuffer, drawing functions, and visual layout are shared with the
  * standalone prototype; hardware data comes from cctl-compatible sources.
  *
- * Needs a terminal of at least 100x26 with truecolor + UTF-8.
+ * Needs a truecolor + UTF-8 terminal.
+ *   100x26 or larger  full view. Bigger windows scale the whole picture up
+ *                     (same proportions, centred) to fill the window.
+ *   60x14 .. 99x25    compact view (bars + info lines); full view returns as
+ *                     soon as the window reaches 100x26.
+ *   below 60x14       "terminal too small" notice.
  *
  * ---------------------------------------------------------------------------
  * HOW THE D3cold SAFETY WORKS
@@ -62,6 +67,10 @@
 #define R_CL_FANINFO2 0x8008ED11
 
 #include "cctl_monitor_common.h"
+
+/* Smallest window the compact view works in (the full view needs W x H). */
+#define GPUMON_MIN_W 60
+#define GPUMON_MIN_H 14
 
 #define W_MOD   21
 #define H_MOD   15
@@ -495,6 +504,153 @@ static void render(const GpuSnapshot *s, const Ui *u, double t, const char *bdf)
     text_l(1, H - 1, C_DIM, 0, "q quit \xC2\xB7 p pause nvidia-smi polling to allow D3cold \xC2\xB7 poll %.1fs", g_cfg.interval);
 }
 
+/* ================================================== compact view (small window)
+ * Used when the window is smaller than the full W x H canvas. It draws into the
+ * top-left w x h cells of the canvas: the same readings as the full view, as
+ * bars and short info lines instead of the artwork. */
+
+#define GB_LBL 1                  /* label column            */
+#define GB_BAR 8                  /* bar starts here         */
+#define GB_VAL 22                 /* width of the value column on the right */
+
+static void gb_row(int w, int y, const char *label, double frac, const RGB *st, int ns,
+                   const char *val, RGB vc)
+{
+    text_l(GB_LBL, y, C_LABEL, 1, "%s", label);
+    hbar(GB_BAR, y, w - (GB_BAR + GB_VAL + 2), frac, st, ns);
+    text_r(w - 2, y, vc, 1, "%s", val);
+}
+
+static void gb_rule(int w, int y, bool colour)
+{
+    for (int x = 0; x < w; x++)
+        put(x, y, 0x2500, colour ? grad(G_NVRULE, 3, (double)x / w) : C_FRAME, 0);
+}
+
+static void draw_title_compact(const GpuSnapshot *s, double t, const char *bdf, int w)
+{
+    static const char *ttl = "GPU//MON";
+    static const char *z[] = { "z  ", "zz ", "zzZ" };
+    char b[48]; RGB c = C_LABEL;
+    const char *pmname = "?";
+    switch (s->pm) {
+    case PM_D0: pmname = "D0"; break;   case PM_D1: pmname = "D1"; break;
+    case PM_D2: pmname = "D2"; break;   case PM_D3HOT: pmname = "D3hot"; break;
+    case PM_D3COLD: pmname = "D3cold"; break; default: break;
+    }
+    if (s->pm == PM_D0 && s->telemetry_paused) { snprintf(b, sizeof b, "\xE2\x97\x90 PAUSED"); c = C_AMBER; }
+    else if (s->pm == PM_D0 && s->valid)       { snprintf(b, sizeof b, "\xE2\x97\x8F ACTIVE"); c = C_NV; }
+    else if (s->pm == PM_D0 && s->smi_error)   { snprintf(b, sizeof b, "\xE2\x96\xB2 SMI ERROR"); c = C_RED; }
+    else if (s->pm == PM_D0)                   { snprintf(b, sizeof b, "\xE2\x97\x90 SYNCING"); c = C_AMBER; }
+    else if (s->pm == PM_UNKNOWN)              { snprintf(b, sizeof b, "? UNKNOWN"); c = C_AMBER; }
+    else snprintf(b, sizeof b, "\xE2\x97\x8B %s %s", pmname, z[(int)(t * 1.5) % 3]);
+
+    put(0, 0, 0x258C, C_NV, 1);
+    for (int i = 0; ttl[i]; i++) put(2 + i, 0, (unsigned char)ttl[i], grad(G_NVRULE, 3, i / 8.0), 1);
+    int room = w - 12 - utf8_len(b) - 3;
+    if (room > 0) {
+        int n = text_l(12, 0, C_LABEL, 0, "%.*s", room, s->name);
+        if (bdf && *bdf && n + 2 + (int)strlen(bdf) <= room) text_l(12 + n + 2, 0, C_DIM, 0, "%s", bdf);
+    }
+    text_r(w - 1, 0, c, 1, "%s", b);
+    gb_rule(w, 1, true);
+}
+
+static void render_compact(const GpuSnapshot *s, const Ui *u, double t, const char *bdf, int w, int h)
+{
+    bool act = snap_active(s);
+    char b[48];
+    g_amt = (float)u->amt;
+    fb_clear();
+    draw_title_compact(s, t, bdf, w);
+
+    if (act) snprintf(b, sizeof b, "%.0f\xC2\xB0""C", s->temp_c); else snprintf(b, sizeof b, "--");
+    gb_row(w, 2, "TEMP", u->f_temp, G_TEMP, NSTOP(G_TEMP), b, C_TEXT);
+
+    if (act) snprintf(b, sizeof b, "%.0f%%", s->gpu_util_pct); else snprintf(b, sizeof b, "--");
+    gb_row(w, 3, "LOAD", u->f_util, G_LOAD, NSTOP(G_LOAD), b, C_TEXT);
+
+    if (act) snprintf(b, sizeof b, "%.0f MHz", s->gpu_clock_mhz); else snprintf(b, sizeof b, "--");
+    gb_row(w, 4, "CORE", u->f_clk, G_CLK, NSTOP(G_CLK), b, C_TEXT);
+
+    if (act) snprintf(b, sizeof b, "%.0f MHz", s->mem_clock_mhz); else snprintf(b, sizeof b, "--");
+    gb_row(w, 5, "MEM", u->f_mclk, G_MEM, NSTOP(G_MEM), b, C_TEXT);
+
+    if (act) {
+        double lim = gpu_power_limit(s);
+        if (lim > 0) snprintf(b, sizeof b, s->power_w >= 100.0 ? "%.0f / %.0f W" : "%.1f / %.0f W", s->power_w, lim);
+        else         snprintf(b, sizeof b, "%.1f W", s->power_w);
+    } else snprintf(b, sizeof b, "--");
+    gb_row(w, 6, "POWER", u->f_pow, G_LOAD, NSTOP(G_LOAD), b, C_TEXT);
+
+    if (s->fan_valid) snprintf(b, sizeof b, "%.0f%%  %.0f RPM", s->fan_duty_pct, s->fan_rpm);
+    else              snprintf(b, sizeof b, "--");
+    gb_row(w, 7, "FAN", u->f_duty, G_MEM, NSTOP(G_MEM), b, C_TEXT);
+
+    if (act) snprintf(b, sizeof b, "%.1f / %.1f GB", s->vram_used_mib / 1024.0, s->vram_total_mib / 1024.0);
+    else     snprintf(b, sizeof b, "--");
+    gb_row(w, 8, "VRAM", u->f_vram, G_LOAD, NSTOP(G_LOAD), b, C_TEXT);
+
+    gb_rule(w, 9, false);
+
+    /* link / state line */
+    if (h >= 12) {
+        const char *pm = "?"; RGB pc = C_AMBER;
+        switch (s->pm) {
+        case PM_D0: pm = "D0"; pc = C_NV; break;       case PM_D1: pm = "D1"; break;
+        case PM_D2: pm = "D2"; break;                  case PM_D3HOT: pm = "D3hot"; pc = C_LABEL; break;
+        case PM_D3COLD: pm = "D3cold"; pc = C_LABEL; break; default: break;
+        }
+        int hx = 1;
+        hx += text_l(hx, 10, C_LABEL, 0, "PCI PM ");
+        hx += text_l(hx, 10, pc, 1, "%s", pm);
+        hx += text_l(hx, 10, C_LABEL, 0, "   P-State ");
+        if (act && s->pstate >= 0) hx += text_l(hx, 10, C_CYAN, 1, "P%d", s->pstate);
+        else                       hx += text_l(hx, 10, C_DIM, 0, "--");
+        hx += text_l(hx, 10, C_LABEL, 0, "   PCIe ");
+        if (act) text_l(hx, 10, C_TEXT, 1, "Gen%d x%d", s->pcie_gen, s->pcie_width);
+        else     text_l(hx, 10, C_DIM, 0, "--");
+    }
+
+    /* PCIe traffic line */
+    if (h >= 13) {
+        int hx = 1;
+        hx += text_l(hx, 11, C_CYAN, 0, "\xE2\x96\xBC RX ");
+        if (act) hx += text_l(hx, 11, C_CYAN, 1, "%.0f MB/s", s->pcie_rx_mbs); else hx += text_l(hx, 11, C_DIM, 0, "--");
+        hx += text_l(hx, 11, C_MAG, 0, "    \xE2\x96\xB2 TX ");
+        if (act) text_l(hx, 11, C_MAG, 1, "%.0f MB/s", s->pcie_tx_mbs); else text_l(hx, 11, C_DIM, 0, "--");
+    }
+
+    /* clock throttle reasons */
+    if (h >= 14) {
+        int hx = 1;
+        hx += text_l(hx, 12, C_LABEL, 0, "Clk reasons ");
+        if (!act) text_l(hx, 12, C_DIM, 0, "--");
+        else {
+            int total = 0;
+            for (size_t i = 0; i < sizeof k_reasons / sizeof k_reasons[0]; i++) {
+                if (!(s->clk_reasons & k_reasons[i].bit)) continue;
+                int len = (int)strlen(k_reasons[i].name) + (total ? 2 : 0);
+                if (hx + len > w - 2) { text_l(hx, 12, C_DIM, 0, " +"); break; }
+                RGB c = k_reasons[i].sev == 2 ? C_RED : (k_reasons[i].sev == 1 ? C_AMBER : RGBc(90, 170, 200));
+                if (total) hx += text_l(hx, 12, C_DIM, 0, ", ");
+                hx += text_l(hx, 12, c, 0, "%s", k_reasons[i].name);
+                total++;
+            }
+            if (!total) text_l(hx, 12, C_DIM, 0, "none");
+        }
+    }
+
+    /* PCIe history, only when there is room */
+    if (h >= 17) {
+        text_l(1, 14, C_CYAN, 0, "\xE2\x96\xBC RX"); spark(6, 14, u->rx, C_CYAN);
+        text_l(1, 15, C_MAG, 0, "\xE2\x96\xB2 TX");  spark(6, 15, u->tx, C_MAG);
+    }
+
+    text_l(1, h - 1, C_DIM, 0, "q quit \xC2\xB7 p pause polling");
+    text_r(w - 2, h - 1, C_DIM, 0, "%dx%d for full view", W, H);
+}
+
 /* ===================================================================== DATA */
 
 /* ---- PCI power state (sysfs; reading these never wakes the GPU) ---- */
@@ -860,11 +1016,10 @@ int cctl_gpumon(int argc, char **argv)
 
         int cols, rows;
         term_size(&cols, &rows);
-        if (cols != pc || rows != pr) { write_all("\x1b[2J", 4); pc = cols; pr = rows; }
-        if (cols < W || rows < H) {
-            char m[96];
-            int n = snprintf(m, sizeof m, "\x1b[H\x1b[0mTerminal too small: need %dx%d, have %dx%d ", W, H, cols, rows);
-            write_all(m, (size_t)n);
+        if (cols != pc || rows != pr) { write_all("\x1b[2J", 4); view_invalidate(); pc = cols; pr = rows; }
+        ViewLayout view = view_pick(cols, rows, GPUMON_MIN_W, GPUMON_MIN_H);
+        if (view.mode == VIEW_TOO_SMALL) {
+            view_too_small(cols, rows, GPUMON_MIN_W, GPUMON_MIN_H);
             sleep_s(0.2);
             continue;
         }
@@ -873,9 +1028,10 @@ int cctl_gpumon(int argc, char **argv)
         pthread_mutex_lock(&g_lock); s = g_snap; pthread_mutex_unlock(&g_lock);
 
         ui_update(&ui, &s, dt);
-        render(&s, &ui, t - g_t0, g_cfg.bdf);
+        if (view.mode == VIEW_COMPACT) render_compact(&s, &ui, t - g_t0, g_cfg.bdf, view.cw, view.ch);
+        else                           render(&s, &ui, t - g_t0, g_cfg.bdf);
         b.n = 0;
-        emit_frame(&b, (cols - W) / 2, (rows - H) / 2, true);
+        view_emit(&b, &view);
         write_all(b.p, b.n);
 
         sleep_s(FRAME_SEC - (now_s() - t));

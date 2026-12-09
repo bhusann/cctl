@@ -36,9 +36,8 @@ INCLUDES = src/cctl_core.inc src/cctl_controls.inc src/cctl_platform.inc src/cct
            src/cctl_skill.inc SKILL.md \
            src/cctl_monitor_common.h src/cctl_shared.h
 
-# `cctl --am` prints this skill. Keep the embedded copy in sync with SKILL.md.
-src/cctl_skill.inc: SKILL.md tools/gen_skill_inc.py
-	python3 tools/gen_skill_inc.py SKILL.md $@
+# `cctl --am` prints SKILL.md, embedded verbatim by src/cctl_skill.inc via
+# .incbin. SKILL.md is a prerequisite above, so edits trigger a rebuild.
 
 
 # ── Default: only cctl binary (no NVIDIA support) ────────────────────────────
