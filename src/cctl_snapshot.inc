@@ -15,6 +15,7 @@ struct cctl_snapshot_data {
     char governor[64];
     char epp[64];
     int pl1, pl2;
+    int tcc_target_c;
     int kbd_r, kbd_g, kbd_b, kbd_brightness;
     char kbd_effect[32];
     int fn_lock, webcam, microphone;
@@ -41,7 +42,7 @@ enum snapshot_field {
     SNAPSHOT_KBD_B, SNAPSHOT_KBD_BRIGHTNESS, SNAPSHOT_KBD_EFFECT, SNAPSHOT_FN_LOCK,
     SNAPSHOT_WEBCAM, SNAPSHOT_MICROPHONE, SNAPSHOT_BATTERY_START, SNAPSHOT_BATTERY_STOP,
     SNAPSHOT_DISPLAY_RATE, SNAPSHOT_DISPLAY_SCALE, SNAPSHOT_FANCURVE,
-    SNAPSHOT_BATTERY_MODE,
+    SNAPSHOT_BATTERY_MODE, SNAPSHOT_TCC_TARGET,
     SNAPSHOT_FIELD_COUNT
 };
 
@@ -64,7 +65,8 @@ enum snapshot_mask {
     MASK_RR            = 1ULL << 15,
     MASK_SCALE         = 1ULL << 16,
     MASK_NOSAFE        = 1ULL << 17,
-    MASK_FANCURVE      = 1ULL << 18
+    MASK_FANCURVE      = 1ULL << 18,
+    MASK_TCC           = 1ULL << 19
 };
 
 struct snapshot_mask_option {
@@ -79,7 +81,7 @@ static const struct snapshot_mask_option snapshot_mask_options[] = {
     { "kbe", MASK_KBE }, { "kbc", MASK_KBC }, { "kbb", MASK_KBB },
     { "fn_lock", MASK_FN_LOCK }, { "webcam", MASK_WEBCAM }, { "mic", MASK_MIC },
     { "bat", MASK_BAT }, { "rr", MASK_RR }, { "scale", MASK_SCALE },
-    { "fancurve", MASK_FANCURVE },
+    { "fancurve", MASK_FANCURVE }, { "tcc", MASK_TCC },
     { "nosafe", MASK_NOSAFE } /* deprecated alias for --nosafe */
 };
 
@@ -122,6 +124,7 @@ static void cctl_snapshot_apply_mask(struct cctl_snapshot_data *st,
     if (mask & MASK_EPP) snprintf(st->epp, sizeof(st->epp), "skip");
     if (mask & MASK_PL1) st->pl1 = -1;
     if (mask & MASK_PL2) st->pl2 = -1;
+    if (mask & MASK_TCC) st->tcc_target_c = -1;
     if (mask & MASK_NVIDIA_CLOCK) st->core_clock_known = -1;
     if (mask & MASK_NVIDIA_MEMCLK) st->mem_clock_known = -1;
     if (mask & MASK_KBE) snprintf(st->kbd_effect, sizeof(st->kbd_effect), "skip");
@@ -153,6 +156,7 @@ static void cctl_snapshot_init(struct cctl_snapshot_data *st)
     snprintf(st->governor, sizeof(st->governor), "skip");
     snprintf(st->epp, sizeof(st->epp), "skip");
     st->pl1 = st->pl2 = -1;
+    st->tcc_target_c = -1;
     st->kbd_r = st->kbd_g = st->kbd_b = st->kbd_brightness = -1;
     snprintf(st->kbd_effect, sizeof(st->kbd_effect), "skip");
     st->fn_lock = st->webcam = st->microphone = -1;
@@ -404,8 +408,10 @@ static int cctl_snapshot_read_current(struct cctl_snapshot_data *st,
 {
     cctl_snapshot_init(st);
 
-    /* Read EC code live from the TCC offset; GPU locks use cctl runtime data. */
-    st->ec_profile_code = cctl_live_ec_state(NULL, NULL);
+    /* EC code only from the tuxedo_io cache (never the TCC offset);
+     * -1 (cleared/unavailable) is saved as skip. GPU locks use cctl
+     * runtime data. */
+    st->ec_profile_code = cctl_ec_code_from_cache(NULL, NULL);
     if (!(mask & MASK_FANCURVE)) {
         struct fancurve_state curve;
         if (fc_is_running(&curve)) {
@@ -469,6 +475,10 @@ static int cctl_snapshot_read_current(struct cctl_snapshot_data *st,
                  (int)sizeof(st->epp) - 1, cpu_profile.epp);
 
     read_rapl_current(&st->pl1, &st->pl2);
+
+    /* TCC target from the live offset; stays -1 (skip) when the
+     * tcc_offset_degree_celsius attribute is unavailable. */
+    (void)read_tcc_target(&st->tcc_target_c);
 
     struct kbe_state ks;
     if (kbe_is_running(&ks)) {
@@ -561,7 +571,7 @@ static int cctl_snapshot_write_file(const char *name, const struct cctl_snapshot
         int e = errno; close(fd); unlink(temp_path); errno = e; return -1;
     }
 
-    int failed = cctl_stream_fprintf(fp, "# cctl saved snapshot format 5\nversion=5\n") < 0;
+    int failed = cctl_stream_fprintf(fp, "# cctl saved snapshot format 6\nversion=6\n") < 0;
     if (!failed) failed = cctl_snapshot_write_int(fp, "ec_profile_code", st->ec_profile_code) < 0;
     if (!failed) failed = cctl_snapshot_write_clock(fp, "nvidia_clock", st->core_clock_known,
                                                   st->core_clock_set, st->core_clock_min,
@@ -573,6 +583,7 @@ static int cctl_snapshot_write_file(const char *name, const struct cctl_snapshot
     if (!failed) failed = cctl_stream_fprintf(fp, "governor=%s\nepp=%s\n", st->governor, st->epp) < 0;
     if (!failed) failed = cctl_snapshot_write_int(fp, "pl1_watts", st->pl1) < 0;
     if (!failed) failed = cctl_snapshot_write_int(fp, "pl2_watts", st->pl2) < 0;
+    if (!failed) failed = cctl_snapshot_write_int(fp, "tcc_target_c", st->tcc_target_c) < 0;
     if (!failed) failed = cctl_snapshot_write_int(fp, "keyboard_r", st->kbd_r) < 0;
     if (!failed) failed = cctl_snapshot_write_int(fp, "keyboard_g", st->kbd_g) < 0;
     if (!failed) failed = cctl_snapshot_write_int(fp, "keyboard_b", st->kbd_b) < 0;
@@ -699,7 +710,8 @@ static int cctl_snapshot_parse_field(struct cctl_snapshot_data *st, const char *
     if (strcmp(key, name) == 0) { field = index; rc = (expression); }
     SNAPSHOT_FIELD("version", SNAPSHOT_VERSION,
                 (strcmp(value, "2") == 0 || strcmp(value, "3") == 0 ||
-                 strcmp(value, "4") == 0 || strcmp(value, "5") == 0) ? 0 : -1)
+                 strcmp(value, "4") == 0 || strcmp(value, "5") == 0 ||
+                 strcmp(value, "6") == 0) ? 0 : -1)
     else SNAPSHOT_FIELD("ec_profile_code", SNAPSHOT_EC, cctl_snapshot_parse_int(value, 0, 3, &st->ec_profile_code))
     else SNAPSHOT_FIELD("nvidia_clock", SNAPSHOT_GPU_CLOCK, cctl_snapshot_parse_clock(value, &st->core_clock_known, &st->core_clock_set, &st->core_clock_min, &st->core_clock_max))
     else SNAPSHOT_FIELD("nvidia_memclock", SNAPSHOT_MEM_CLOCK, cctl_snapshot_parse_clock(value, &st->mem_clock_known, &st->mem_clock_set, &st->mem_clock_min, &st->mem_clock_max))
@@ -714,6 +726,7 @@ static int cctl_snapshot_parse_field(struct cctl_snapshot_data *st, const char *
     }
     else SNAPSHOT_FIELD("pl1_watts", SNAPSHOT_PL1, cctl_snapshot_parse_int(value, 1, 90, &st->pl1))
     else SNAPSHOT_FIELD("pl2_watts", SNAPSHOT_PL2, cctl_snapshot_parse_int(value, 1, 115, &st->pl2))
+    else SNAPSHOT_FIELD("tcc_target_c", SNAPSHOT_TCC_TARGET, cctl_snapshot_parse_int(value, TCC_TARGET_MIN_C, TCC_TARGET_MAX_C, &st->tcc_target_c))
     else SNAPSHOT_FIELD("keyboard_r", SNAPSHOT_KBD_R, cctl_snapshot_parse_int(value, 0, 255, &st->kbd_r))
     else SNAPSHOT_FIELD("keyboard_g", SNAPSHOT_KBD_G, cctl_snapshot_parse_int(value, 0, 255, &st->kbd_g))
     else SNAPSHOT_FIELD("keyboard_b", SNAPSHOT_KBD_B, cctl_snapshot_parse_int(value, 0, 255, &st->kbd_b))
@@ -825,7 +838,8 @@ static int cctl_snapshot_read_file(const char *name, struct cctl_snapshot_data *
         *eq++ = '\0';
         if (strcmp(line, "version") == 0)
             file_version = (strcmp(eq, "2") == 0 || strcmp(eq, "3") == 0 ||
-                            strcmp(eq, "4") == 0 || strcmp(eq, "5") == 0)
+                            strcmp(eq, "4") == 0 || strcmp(eq, "5") == 0 ||
+                            strcmp(eq, "6") == 0)
                          ? atoi(eq) : 0;
         if (cctl_snapshot_parse_field(st, line, eq, &seen) != 0) { failed = 1; break; }
     }
@@ -834,6 +848,8 @@ static int cctl_snapshot_read_file(const char *name, struct cctl_snapshot_data *
         required &= ~(1ULL << SNAPSHOT_FANCURVE);
     if (file_version < 5)
         required &= ~(1ULL << SNAPSHOT_BATTERY_MODE);
+    if (file_version < 6)
+        required &= ~(1ULL << SNAPSHOT_TCC_TARGET);
     if (ferror(fp) || file_version == 0 || seen != required) failed = 1;
     fclose(fp);
     if (!failed && st->fancurve_state == SNAPSHOT_FANCURVE_LEGACY) {
@@ -894,6 +910,13 @@ static void cctl_snapshot_preview_restore(const char *name,
             snprintf(value, sizeof(value), "%dW", st->pl2);
         cctl_stream_printf("  %-22s %s\n", "PL2", value);
     } else SNAPSHOT_PREVIEW("PL2", "skip (not saved)");
+
+    if (st->tcc_target_c >= 0) {
+        snprintf(value, sizeof(value), "%d°C (offset %d)", st->tcc_target_c,
+                 tcc_offset_from_target(st->tcc_target_c));
+        cctl_stream_printf("  %-22s %s\n", "TCC target", value);
+        tcc_warn_low_target(st->tcc_target_c);
+    } else SNAPSHOT_PREVIEW("TCC target", "skip (not saved)");
 
     if (st->core_clock_known < 0) SNAPSHOT_PREVIEW("NVIDIA core clock", "skip (not saved)");
     else if (st->core_clock_set) {
@@ -975,13 +998,13 @@ static void cctl_snapshot_preview_restore(const char *name,
     if (nosafe)
         cctl_stream_puts("Fan safety: initial AUTO skipped (--nosafe).");
     else if (curve_saved)
-        cctl_stream_puts("Fan safety: fans set to AUTO before restore; saved curve state is applied last.");
+        cctl_stream_puts("Fan safety: fans set to AUTO before restore; saved curve state is applied before the TCC target.");
     else
         cctl_stream_puts("Fan safety: fans set to AUTO before restore; current curve state is preserved.");
     if (curve_saved)
-        cctl_stream_puts("Manual fan speeds are not saved; the saved fan curve configuration is restored last.");
+        cctl_stream_puts("Manual fan speeds are not saved; the saved fan curve configuration is restored before the saved TCC target, which is applied last.");
     else
-        cctl_stream_puts("Manual fan speeds are not saved; the current fan curve state is left unchanged.");
+        cctl_stream_puts("Manual fan speeds are not saved; the current fan curve state is left unchanged; the saved TCC target (if any) is applied last.");
 }
 
 static const char *cctl_snapshot_value(int value, char *buf, size_t size)
@@ -1015,6 +1038,9 @@ static void cctl_snapshot_view(const char *name, const struct cctl_snapshot_data
     else cctl_stream_printf("  PL1: %dW\n", st->pl1);
     if (st->pl2 < 0) cctl_stream_printf("  PL2: --\n");
     else cctl_stream_printf("  PL2: %dW\n", st->pl2);
+    if (st->tcc_target_c < 0) cctl_stream_printf("  TCC target: --\n");
+    else cctl_stream_printf("  TCC target: %d°C (offset %d)\n", st->tcc_target_c,
+                            tcc_offset_from_target(st->tcc_target_c));
     if (st->kbd_r < 0) cctl_stream_printf("  Keyboard color: --\n");
     else cctl_stream_printf("  Keyboard color: RGB(%d, %d, %d)\n", st->kbd_r, st->kbd_g, st->kbd_b);
     if (st->kbd_brightness < 0) cctl_stream_printf("  Keyboard brightness: --\n");
@@ -1322,10 +1348,10 @@ static int cctl_snapshot_restore(const char *name, const struct cctl_snapshot_da
     cctl_snapshot_divider();
     if (st->turbo >= 0) {
         if (st->turbo == 1) {
-            int live_ec_code = cctl_live_ec_state(NULL, NULL);
-            if (ec_profile_needs_fan_auto(live_ec_code) && !fans_auto_applied) {
+            int cache_ec_code = cctl_ec_code_from_cache(NULL, NULL);
+            if (ec_profile_needs_fan_auto(cache_ec_code) && !fans_auto_applied) {
                 char target[80];
-                snprintf(target, sizeof(target), "Turbo ON in EC profile code %d", live_ec_code);
+                snprintf(target, sizeof(target), "Turbo ON in EC profile code %d", cache_ec_code);
                 cctl_snapshot_apply_fan_safety(target, nosafe, &fans_auto_applied,
                                                &fan_safety_bypassed, &errors);
             }
@@ -1664,9 +1690,27 @@ static int cctl_snapshot_restore(const char *name, const struct cctl_snapshot_da
         }
     }
 
-    /* 14. Restore the saved fan curve last, after all other settings. */
+    /* 14. Restore the saved fan curve, after all other settings except TCC. */
     cctl_snapshot_divider();
     cctl_snapshot_restore_fancurve(name, st, &errors);
+
+    /* 15. TCC target last: applying an EC profile code makes the firmware
+     * reset the TCC offset, so the saved target must be re-applied after
+     * every other setting (including the fan curve) to stick. */
+    cctl_snapshot_divider();
+    if (st->tcc_target_c >= 0) {
+        int cur_target = -1;
+        if (read_tcc_target(&cur_target) == 0 && cur_target == st->tcc_target_c) {
+            tcc_warn_low_target(st->tcc_target_c);
+            cctl_stream_printf("  TCC target: %d°C (offset %d)%s\n", st->tcc_target_c,
+                               tcc_offset_from_target(st->tcc_target_c),
+                               snapshot_unchanged_tag());
+        } else {
+            cctl_snapshot_apply_step("TCC target", set_tcc_target(st->tcc_target_c), &errors);
+        }
+    } else {
+        cctl_stream_printf("  %sSkipping TCC target (not saved).%s\n", C_DIM, C_RST);
+    }
 
     cctl_snapshot_divider();
     g_snapshot_restoring = 0;
@@ -1699,11 +1743,12 @@ static void snapshot_usage(void)
            CCTL_SNAPSHOT_NAME_MAX);
     cctl_stream_printf("\n%sMask fields:%s\n", C_YLW, C_RST);
     cctl_stream_printf("  nvidia_clock,nvidia_memclock,ec_code,turbo,gov,epp,pl1,pl2,\n");
-    cctl_stream_printf("              webcam,mic,rr,scale,bat,kbe,kbc,kbb,fn_lock,fancurve\n");
+    cctl_stream_printf("              webcam,mic,rr,scale,bat,kbe,kbc,kbb,fn_lock,fancurve,tcc\n");
     cctl_stream_printf("  Use '--nosafe' only with restore to bypass automatic fan safety.\n");
     cctl_stream_printf("  '--mask nosafe' is deprecated; use '--nosafe'.\n");
     cctl_stream_printf("\n%sFan settings:%s manual fixed fan duty is not saved. The active fan curve\n"
-           "  configuration is saved and restored last. On save, --mask fancurve omits it;\n"
+           "  configuration is saved and restored before the TCC target, which is\n"
+           "  applied last. On save, --mask fancurve omits it;\n"
            "  on restore, --mask fancurve leaves the current curve unchanged.\n"
            "  Restore sets fans to AUTO first; --nosafe skips this step.\n"
            "  Setting EC codes 2/3 or enabling Turbo (while in EC code 2/3) will set\n"

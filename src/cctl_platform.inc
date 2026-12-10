@@ -993,116 +993,46 @@ static void pin_to_e_cores(void)
  * STATUS
  * ======================================================================== */
 
-static void status_ensure_msr_module(void)
+/* PROCHOT temperature for each EC profile code (tested machine). */
+static int status_prochot_temp_from_ec_code(int ec_code)
 {
-    FILE *fp = fopen("/proc/modules", "r");
-    if (fp) {
-        char line[256];
-        while (fgets(line, sizeof(line), fp)) {
-            if (strncmp(line, "msr ", 4) == 0) {
-                fclose(fp);
-                return;
-            }
-        }
-        fclose(fp);
-    }
-
-    char *const args[] = { "modprobe", "msr", NULL };
-    (void)run(args, RUN_SILENT, NULL, 0);
-}
-
-static int status_ec_code_from_tcc_offset(int offset)
-{
-    switch (offset) {
-        case 2:  return 2; /* high performance */
-        case 13: return 3; /* standard */
-        case 15: return 1; /* powersave */
-        case 10: return 0; /* silent */
+    switch (ec_code) {
+        case 2:  return 98; /* high performance */
+        case 3:  return 87; /* standard */
+        case 1:  return 85; /* powersave */
+        case 0:  return 90; /* silent */
         default: return -1;
     }
 }
 
-static int status_tcc_temp_from_offset(int offset)
+/* The EC profile code comes only from the tuxedo_io cache (the last
+ * profile written through tuxedo_io). The TCC offset is manually
+ * changeable (cctl tcc), so it must never be used to identify the EC
+ * code anywhere. Returns 0-3, or -1 when the cache is unavailable or
+ * cleared; *cache_cleared (when given) is set only for the cleared
+ * case: the ioctl succeeded and returned -1 (fresh boot/module reload,
+ * no profile written through tuxedo_io yet). */
+int cctl_ec_code_from_cache(int *cache_cleared, int *prochot_c)
 {
-    switch (offset) {
-        case 2:  return 98;
-        case 13: return 87;
-        case 15: return 85;
-        case 10: return 90;
-        default: return -1;
-    }
-}
+    if (cache_cleared) *cache_cleared = 0;
+    if (prochot_c) *prochot_c = -1;
 
-static int status_sysfs_tcc_offset(int *offset)
-{
-    static char cached_path[PATH_MAX];
-    if (cached_path[0]) {
-        long value = read_sysfs_long(cached_path, -1);
-        if (value >= 0 && value <= 63 &&
-            status_ec_code_from_tcc_offset((int)value) >= 0) {
-            *offset = (int)value;
-            return 0;
-        }
-        cached_path[0] = '\0';
-    }
-
-    DIR *dir = opendir("/sys/bus/pci/devices");
-    if (!dir) return -1;
-
-    struct dirent *entry;
-    char path[PATH_MAX];
-    int rc = -1;
-    while ((entry = readdir(dir)) != NULL) {
-        if (entry->d_name[0] == '.') continue;
-        int n = snprintf(path, sizeof(path),
-                         "/sys/bus/pci/devices/%s/tcc_offset_degree_celsius",
-                         entry->d_name);
-        if (n < 0 || (size_t)n >= sizeof(path)) continue;
-        long value = read_sysfs_long(path, -1);
-        if (value >= 0 && value <= 63 &&
-            status_ec_code_from_tcc_offset((int)value) >= 0) {
-            *offset = (int)value;
-            snprintf(cached_path, sizeof(cached_path), "%s", path);
-            rc = 0;
-            break;
+    int profile_fd = tuxedo_open_clevo();
+    if (profile_fd < 0) return -1;
+    int ec_code = -1;
+    if (tuxedo_io_version_ok(profile_fd)) {
+        int32_t last_profile = -1;
+        if (ioctl(profile_fd, R_CL_PERF_PROFILE, &last_profile) == 0) {
+            if (last_profile >= 0 && last_profile <= 3)
+                ec_code = last_profile;
+            else if (last_profile == -1 && cache_cleared)
+                *cache_cleared = 1;
         }
     }
-    closedir(dir);
-    return rc;
-}
-
-/* Fallback: read the active TCC offset and PROCHOT temperature from
- * IA32_TEMPERATURE_TARGET. cctl_live_ec_state() calls this only when the
- * DPTF sysfs attribute is absent or unrecognized. */
-static int status_msr_tcc_offset(int *offset, int *prochot_c)
-{
-    status_ensure_msr_module();
-    uint64_t msr = 0;
-    int fd = open("/dev/cpu/0/msr", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t n = pread(fd, &msr, sizeof(msr), 0x1A2);
-    close(fd);
-    if (n != (ssize_t)sizeof(msr)) return -1;
-
-    int target = (int)((msr >> 16) & 0xff);
-    int value = (int)((msr >> 24) & 0x3f);
-    if (target <= 0 || target > 125 || value >= target) return -1;
-    *offset = value;
-    if (prochot_c) *prochot_c = target - value;
-    return 0;
-}
-
-int cctl_live_ec_state(int *tcc_offset, int *prochot_c)
-{
-    int offset = -1;
-    if (status_sysfs_tcc_offset(&offset) == 0) {
-        if (tcc_offset) *tcc_offset = offset;
-        if (prochot_c) *prochot_c = status_tcc_temp_from_offset(offset);
-        return status_ec_code_from_tcc_offset(offset);
-    }
-    if (status_msr_tcc_offset(&offset, prochot_c) != 0) return -1;
-    if (tcc_offset) *tcc_offset = offset;
-    return status_ec_code_from_tcc_offset(offset);
+    close(profile_fd);
+    if (ec_code >= 0 && prochot_c)
+        *prochot_c = status_prochot_temp_from_ec_code(ec_code);
+    return ec_code;
 }
 
 static const char *status_inferred_mode(int ec_code,
@@ -1269,37 +1199,21 @@ static void status_system(void)
 {
     char buf[128] = {0};
 
-    /* Prefer live EC code from the CPU's TCC offset sysfs attribute. */
+    /* EC code only from the tuxedo_io cache; never from the TCC offset
+     * (manually changeable via cctl tcc). The live TCC offset is read
+     * solely for the TCC Target display below. A -1 cache reply means
+     * fresh boot/module reload (cache cleared): Mode shows EC default
+     * and the EC code stays unknown. */
     struct mode_runtime_data mode_state;
     int have_mode_state = mode_runtime_read(&mode_state) == 0;
     int live_tcc_offset = -1;
-    int live_ec_code = cctl_live_ec_state(&live_tcc_offset, NULL);
+    (void)read_tcc_offset(&live_tcc_offset);
     struct cpu_profile_state cpu_profile;
     read_cpu_profile(&cpu_profile);
 
-    int cache_code = -1;
-    int cache_available = 0;
-    int profile_fd = tuxedo_open_clevo();
-    if (profile_fd >= 0) {
-        if (tuxedo_io_version_ok(profile_fd)) {
-            int32_t last_profile = -1;
-            if (ioctl(profile_fd, R_CL_PERF_PROFILE, &last_profile) == 0) {
-                if (last_profile >= 0 && last_profile <= 3) {
-                    cache_code = last_profile;
-                    cache_available = 1;
-                }
-            }
-        }
-        close(profile_fd);
-    }
-    char cache_detail[96] = "";
-    if (cache_available)
-        snprintf(cache_detail, sizeof(cache_detail), "IO cache: %s [%d]",
-                 gpu_profile_name(cache_code), cache_code);
-
-    int tcc_recognized = live_ec_code >= 0;
-    int status_ec_code = tcc_recognized ? live_ec_code
-                                        : (cache_available ? cache_code : -1);
+    int cache_cleared = 0;
+    int cache_code = cctl_ec_code_from_cache(&cache_cleared, NULL);
+    int status_ec_code = cache_code;
     if (status_ec_code >= 0) {
         const char *mode = status_inferred_mode(status_ec_code, &cpu_profile);
         if (strstr(mode, "aggressive"))
@@ -1308,41 +1222,44 @@ static void status_system(void)
             json_field("mode", mode);
             json_field_int("ec_code", status_ec_code);
             json_field("ec_profile", gpu_profile_name(status_ec_code));
-            if (tcc_recognized && live_tcc_offset >= 0)
+            if (live_tcc_offset >= 0) {
                 json_field_int("tcc_offset_c", live_tcc_offset);
-            else
+                json_field_int("tcc_target_c", TCC_TARGET_MAX_C - live_tcc_offset);
+            } else {
                 json_field_null("tcc_offset_c");
-            json_field("ec_code_source", tcc_recognized ? "tcc" : "tuxedo_io_cache");
+                json_field_null("tcc_target_c");
+            }
+            json_field("ec_code_source", "tuxedo_io_cache");
         } else {
-            if (tcc_recognized)
-                row("Mode:", "%s%s%s", C_CYN, mode, C_RST);
-            else
-                row("Mode:", "%s%s%s (from tuxedo_io %s)", C_CYN, mode, C_RST,
-                    "cache");
-
-            if (tcc_recognized && cache_available)
-                row("EC Code:", "%s%s%s (%d; TCC offset %d°C; %s)", C_CYN,
-                    gpu_profile_name(live_ec_code), C_RST, live_ec_code,
-                    live_tcc_offset, cache_detail);
-            else if (tcc_recognized)
-                row("EC Code:", "%s%s%s (%d; TCC offset %d°C)", C_CYN,
-                    gpu_profile_name(live_ec_code), C_RST, live_ec_code, live_tcc_offset);
-            else
-                row("EC Code:", "%s%s%s (%d; %s; TCC offset %s)", C_CYN,
-                    gpu_profile_name(cache_code), C_RST, cache_code,
-                    "tuxedo_io cache",
-                    live_tcc_offset >= 0 ? "unrecognized" : "unavailable");
+            row("Mode:", "%s%s%s", C_CYN, mode, C_RST);
+            row("EC Code:", "%s%s%s (%d; tuxedo_io cache)", C_CYN,
+                gpu_profile_name(cache_code), C_RST, cache_code);
         }
     } else {
         if (json_output) {
-            json_field_null("mode");
+            if (cache_cleared)
+                json_field("mode", "EC default");
+            else
+                json_field_null("mode");
             json_field_null("ec_code");
             json_field_null("ec_profile");
-            json_field_null("tcc_offset_c");
-            json_field_null("ec_code_source");
+            if (live_tcc_offset >= 0) {
+                json_field_int("tcc_offset_c", live_tcc_offset);
+                json_field_int("tcc_target_c", TCC_TARGET_MAX_C - live_tcc_offset);
+            } else {
+                json_field_null("tcc_offset_c");
+                json_field_null("tcc_target_c");
+            }
+            if (cache_cleared)
+                json_field("ec_code_source", "tuxedo_io_cache_cleared");
+            else
+                json_field_null("ec_code_source");
+        } else if (cache_cleared) {
+            row("Mode:", "%sEC default%s", C_CYN, C_RST);
+            row("EC Code:", "%sunknown (fresh boot: tuxedo_io cache cleared)%s", C_DIM, C_RST);
         } else {
-            row("Mode:", "%sunknown (TCC offset unavailable or unrecognized)%s", C_DIM, C_RST);
-            row("EC Code:", "%sunknown (TCC offset unavailable or unrecognized)%s", C_DIM, C_RST);
+            row("Mode:", "%sunknown (tuxedo_io cache unavailable)%s", C_DIM, C_RST);
+            row("EC Code:", "%sunknown (tuxedo_io cache unavailable)%s", C_DIM, C_RST);
         }
     }
 
@@ -1403,6 +1320,15 @@ static void status_system(void)
         row("RAPL Limits:", "PL1 %sN/A%s, PL2 %s%ldW%s", C_DIM, C_RST, C_CYN, pl2_uw / 1000000, C_RST);
     else
         row("RAPL Limits:", "%sN/A%s", C_DIM, C_RST);
+
+    /* 3b. TCC target temperature (target = 100 - live TCC offset) */
+    if (!json_output) {
+        if (live_tcc_offset >= 0)
+            row("TCC Target:", "%s%d°C%s (offset %d)", C_CYN,
+                TCC_TARGET_MAX_C - live_tcc_offset, C_RST, live_tcc_offset);
+        else
+            row("TCC Target:", "%sN/A%s", C_DIM, C_RST);
+    }
 
     /* 4. Current max CPU frequency for P-Core and E-Core */
     int p_max = 0, e_max = 0;
@@ -1800,7 +1726,7 @@ static void show_status(void)
             cctl_stream_printf("%sNote: Aggressive locks CPU clocks near max constantly; non-aggressive scales dynamically on demand (cool & quiet at idle).%s\n",
                    C_DIM, C_RST);
         }
-        cctl_stream_printf("%s** EC Code uses TCC when recognized; otherwise, it uses the tuxedo_io cache.%s\n",
+        cctl_stream_printf("%s** EC Code prefers the tuxedo_io cache.%s\n",
                C_DIM, C_RST);
         cctl_stream_printf("%sNVIDIA clock values show the last settings applied through cctl, not live readings.%s\n\n",
                C_DIM, C_RST);

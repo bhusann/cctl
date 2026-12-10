@@ -120,7 +120,7 @@ static int set_epp(const char *val)
 
 /* RAPL ceilings (watts): PL2 hard max 115W (OEM platform limit); PL1 hard
  * max 45W — raised to 90W only while EC profile code 2 is active (see
- * rapl_pl1_ceiling(), based on live TCC detection). */
+ * rapl_pl1_ceiling(), based on the tuxedo_io cache only). */
 #define RAPL_PL1_MAX_WATTS      45
 #define RAPL_PL1_MAX_WATTS_MAX  90
 #define RAPL_PL2_MAX_WATTS     115
@@ -249,6 +249,143 @@ static int set_rapl_limits(int pl1_w, int pl2_w, int pl1_cap)
             cctl_stream_printf("  RAPL: PL2=%dW%s\n", pl2_w, snapshot_applied_tag());
     }
     return err;
+}
+
+/* ========================================================================
+ * TCC TARGET TEMPERATURE
+ * ======================================================================== */
+
+/* `cctl tcc` takes a target temperature; the sysfs attribute takes the
+ * TCC offset instead: offset = 100 - target (the tested CPUs have a
+ * 100C TjMax). The offset is a 6-bit field (0-63), so targets span
+ * 37-100C. The attribute only exists on supported Intel platforms
+ * (proc_thermal_pci), so its path is discovered by scanning the PCI
+ * devices rather than hard-coding an address like 00:04.0. */
+#define TCC_TARGET_MAX_C 100
+#define TCC_TARGET_MIN_C 37
+/* Targets below this stay allowed but warn: they throttle the CPU hard
+ * and can make the system unstable. 55-98°C is the recommended range. */
+#define TCC_TARGET_LOW_WARN_C         50
+#define TCC_TARGET_RECOMMENDED_MIN_C  55
+#define TCC_TARGET_RECOMMENDED_MAX_C  98
+#define TCC_OFFSET_ATTR  "tcc_offset_degree_celsius"
+
+static int tcc_target_valid(int target_c)
+{
+    return target_c >= TCC_TARGET_MIN_C && target_c <= TCC_TARGET_MAX_C;
+}
+
+static int tcc_offset_from_target(int target_c)
+{
+    return TCC_TARGET_MAX_C - target_c;
+}
+
+/* Warn (but still apply) when a very low TCC target is set: it makes
+ * the CPU throttle hard and can make the system unstable. */
+static void tcc_warn_low_target(int target_c)
+{
+    if (target_c >= TCC_TARGET_LOW_WARN_C) return;
+    cctl_stream_fprintf(stderr,
+            "  %sWarning: TCC target %d°C is below %d°C. This is not recommended: "
+            "it will make the CPU throttle hard and may make the system unstable. "
+            "Recommended range is %d-%d°C.%s\n", C_RED,
+            target_c, TCC_TARGET_LOW_WARN_C,
+            TCC_TARGET_RECOMMENDED_MIN_C, TCC_TARGET_RECOMMENDED_MAX_C, C_RST);
+}
+
+/* Find the first PCI device exposing tcc_offset_degree_celsius.
+ * Returns 0 and fills out with the sysfs path, or -1 when absent. */
+static int find_tcc_offset_path(char *out, size_t out_sz)
+{
+    DIR *dir = opendir("/sys/bus/pci/devices");
+    if (!dir) return -1;
+
+    struct dirent *entry;
+    int rc = -1;
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] == '.') continue;
+        int n = snprintf(out, out_sz, "/sys/bus/pci/devices/%s/%s",
+                         entry->d_name, TCC_OFFSET_ATTR);
+        if (n < 0 || (size_t)n >= out_sz) continue;
+        if (access(out, F_OK) == 0) {
+            rc = 0;
+            break;
+        }
+    }
+    closedir(dir);
+    return rc;
+}
+
+/* Read the current TCC offset (0-63). Returns 0 on success. */
+static int read_tcc_offset(int *offset)
+{
+    char path[PATH_MAX];
+    if (find_tcc_offset_path(path, sizeof(path)) < 0) return -1;
+    long value = read_sysfs_long(path, -1);
+    if (value < 0 || value > 63) return -1;
+    *offset = (int)value;
+    return 0;
+}
+
+/* Read the current TCC target temperature (100 - offset). */
+static int read_tcc_target(int *target_c)
+{
+    int offset;
+    if (read_tcc_offset(&offset) < 0) return -1;
+    *target_c = TCC_TARGET_MAX_C - offset;
+    return 0;
+}
+
+/* Set the TCC target temperature. Like set_turbo/set_epp, a missing
+ * sysfs attribute is a non-fatal skip (profiles/snapshots must still
+ * apply on machines without the file); the direct `cctl tcc` command
+ * checks for the file itself and fails instead. */
+static int set_tcc_target(int target_c)
+{
+    if (!tcc_target_valid(target_c)) {
+        cctl_stream_fprintf(stderr, "Error: TCC target %d°C is out of range (%d-%d)\n",
+                            target_c, TCC_TARGET_MIN_C, TCC_TARGET_MAX_C);
+        return -1;
+    }
+
+    char path[PATH_MAX];
+    if (find_tcc_offset_path(path, sizeof(path)) < 0) {
+        cctl_stream_fprintf(stderr,
+                "Warning: TCC offset not available (no %s sysfs file), skipping\n",
+                TCC_OFFSET_ATTR);
+        return 0;
+    }
+
+    int offset = tcc_offset_from_target(target_c);
+    int old_offset = -1;
+    (void)read_tcc_offset(&old_offset);
+
+    if (write_sysfs_int(path, offset) < 0) {
+        cctl_stream_fprintf(stderr, "Error: Failed to set TCC target to %d°C (offset %d)\n",
+                            target_c, offset);
+        return -1;
+    }
+
+    /* Readback verification, like the RAPL path: catch a value the
+     * firmware silently refuses to apply. */
+    int actual = -1;
+    if (read_tcc_offset(&actual) == 0 && actual != offset) {
+        cctl_stream_fprintf(stderr,
+                "  Warning: TCC offset readback %d != requested %d (offset may be firmware-locked)\n",
+                actual, offset);
+        return -1;
+    }
+
+    tcc_warn_low_target(target_c);
+
+    if (old_offset >= 0 && old_offset != offset)
+        cctl_stream_printf("  TCC target: %d°C (offset %d) -> %d°C (offset %d)%s\n",
+                           TCC_TARGET_MAX_C - old_offset, old_offset,
+                           target_c, offset, snapshot_applied_tag());
+    else
+        cctl_stream_printf("  TCC target: %d°C (offset %d)%s\n",
+                           target_c, offset, snapshot_applied_tag());
+    return 0;
 }
 
 /* ========================================================================
@@ -538,14 +675,15 @@ struct profile_def {
     int rapl_pl1;
     int rapl_pl2;
     const char *rr;
+    int tcc_target_c; /* -1 = leave TCC target unchanged */
 };
 
 static const struct profile_def PROFILES[] = {
-    { "max",       "Performance Max + GPU (80W-100W)", PROF_COL_RED,     "Maximum performance (90/115W + GPU 100W)",              2, 1, "powersave",   "performance",         255,   0,   0, "90/115W + GPU 100W", 0, 0, NULL },
-    { "cpuperf",   "Performance CPU Only",             PROF_COL_YLW,     "Performance CPU only (45/115W + GPU 70W)",              3, 1, "powersave",   "performance",         255, 110,   0, "45/115W",            0, 0, NULL },
-    { "balanced",  "Balanced",                         PROF_COL_GRN,     "Balanced daily use (45/115W + GPU 70W)",                3, 1, "powersave",   "balance_performance", 200,  50, 255, "45/115W",            0, 0, NULL },
-    { "powersave", "Powersave",                        PROF_COL_CYN_BLD, "Power saving, turbo off (15/30W + GPU 70W)",            1, 0, "powersave",   "balance_power",         0, 255,   0, "15/30W",             0, 0, "lowest" },
-    { "silent",    "Silent",                           PROF_COL_DIM,     "Ultra power saving (15/30W + GPU 70W)",                 0, 0, "powersave",   "power",                 80, 180, 255, "15/30W",             0, 0, NULL },
+    { "max",       "Performance Max + GPU (80W-100W)", PROF_COL_RED,     "Maximum performance (90/115W + GPU 100W)",              2, 1, "powersave",   "performance",         255,   0,   0, "90/115W + GPU 100W", 0, 0, NULL, -1 },
+    { "cpuperf",   "Performance CPU Only",             PROF_COL_YLW,     "Performance CPU only (45/115W + GPU 70W)",              3, 1, "powersave",   "performance",         255, 110,   0, "45/115W",            0, 0, NULL, -1 },
+    { "balanced",  "Balanced",                         PROF_COL_GRN,     "Balanced daily use (45/115W + GPU 70W)",                3, 1, "powersave",   "balance_performance", 200,  50, 255, "45/115W",            0, 0, NULL, -1 },
+    { "powersave", "Powersave",                        PROF_COL_CYN_BLD, "Power saving, turbo off (15/30W + GPU 70W)",            1, 0, "powersave",   "balance_power",         0, 255,   0, "15/30W",             0, 0, "lowest", -1 },
+    { "silent",    "Silent",                           PROF_COL_DIM,     "Ultra power saving (15/30W + GPU 70W)",                 0, 0, "powersave",   "power",                 80, 180, 255, "15/30W",             0, 0, NULL, -1 },
 };
 
 #define USER_PROFILE_FILE "/var/lib/cctl/profiles.conf"
@@ -576,6 +714,7 @@ struct user_profile_fields {
     int turbo;
     int pl1;
     int pl2;
+    int tcc_target;
     int field_count;
 };
 
@@ -614,18 +753,19 @@ static int parse_user_profile_line(const char *line,
     if (!*first || *first == '#') return 0;
 
     char gpu_text[16], turbo_text[16], pl1_text[16] = "skip";
-    char pl2_text[16] = "skip", extra[2];
+    char pl2_text[16] = "skip", tcc_text[16] = "skip", extra[2];
     snprintf(profile->refresh, sizeof(profile->refresh), "skip");
     profile->gpu_profile = -1;
     profile->turbo = -1;
     profile->pl1 = -1;
     profile->pl2 = -1;
-    int fields = sscanf(line, "%31s %15s %15s %31s %31s %15s %15s %31s %1s",
+    profile->tcc_target = -1;
+    int fields = sscanf(line, "%31s %15s %15s %31s %31s %15s %15s %31s %15s %1s",
                         profile->name, gpu_text, turbo_text,
                         profile->governor, profile->epp,
-                        pl1_text, pl2_text, profile->refresh, extra);
-    if (fields != 5 && fields != 7 && fields != 8) {
-        snprintf(err, err_sz, "expected 5, 7, or 8 fields");
+                        pl1_text, pl2_text, profile->refresh, tcc_text, extra);
+    if (fields != 5 && fields != 7 && fields != 8 && fields != 9) {
+        snprintf(err, err_sz, "expected 5, 7, 8, or 9 fields");
         return -1;
     }
     profile->field_count = fields;
@@ -693,8 +833,15 @@ static int parse_user_profile_line(const char *line,
             return -1;
         }
     }
-    if (fields == 8 && !profile_refresh_valid(profile->refresh)) {
+    if (fields >= 8 && !profile_refresh_valid(profile->refresh)) {
         snprintf(err, err_sz, "refresh rate must be a positive number, 'lowest', 'highest', or 'skip'");
+        return -1;
+    }
+    if (fields == 9 && strcmp(tcc_text, "skip") != 0 &&
+        (safe_atoi(tcc_text, &profile->tcc_target) < 0 ||
+         !tcc_target_valid(profile->tcc_target))) {
+        snprintf(err, err_sz, "TCC target must be %d-%d°C or 'skip'",
+                 TCC_TARGET_MIN_C, TCC_TARGET_MAX_C);
         return -1;
     }
     return 1;
@@ -790,7 +937,7 @@ static void load_user_profiles(void)
         snprintf(user_profile_epps[i], sizeof(user_profile_epps[i]), "%s",
                  strcmp(profile.epp, "skip") == 0 ? "skip" : profile.epp);
         snprintf(user_profile_rrs[i], sizeof(user_profile_rrs[i]), "%s",
-                 (profile.field_count == 8 && strcmp(profile.refresh, "skip") != 0)
+                 (profile.field_count >= 8 && strcmp(profile.refresh, "skip") != 0)
                  ? profile.refresh : "skip");
         user_profiles[i] = (struct profile_def) {
             .name = user_profile_names[i], .label = user_profile_names[i],
@@ -799,7 +946,8 @@ static void load_user_profiles(void)
             .gov = user_profile_governors[i], .epp = user_profile_epps[i],
             .pulse_r = 0, .pulse_g = 0, .pulse_b = 0, .ec_tdp = "custom",
             .rapl_pl1 = profile.pl1, .rapl_pl2 = profile.pl2,
-            .rr = (strcmp(user_profile_rrs[i], "skip") == 0 ? NULL : user_profile_rrs[i])
+            .rr = (strcmp(user_profile_rrs[i], "skip") == 0 ? NULL : user_profile_rrs[i]),
+            .tcc_target_c = profile.tcc_target
         };
     }
     fclose(fp);
@@ -821,13 +969,26 @@ static const char *profile_rr_label(const char *rr, char *buf, size_t len)
     return buf;
 }
 
+/* TCC cell for the profile table: "<target>°C", or "--" when unset. */
+static const char *profile_tcc_label(int tcc_target_c, char *buf, size_t len)
+{
+    if (tcc_target_valid(tcc_target_c))
+        snprintf(buf, len, "%d°C", tcc_target_c);
+    else
+        snprintf(buf, len, "--");
+    return buf;
+}
+
 static void profile_table_row(const char *color, int name_width, const char *name,
                               const char *ec, const char *turbo, const char *gov,
-                              const char *epp, const char *tdp, const char *rr)
+                              const char *epp, const char *tdp, const char *rr,
+                              const char *tcc)
 {
     cctl_stream_printf("      %s%-*s%s %-7s %-6s %-12s %-19s", color, name_width, name, C_RST,
            ec, turbo, gov, epp);
-    if (rr) cctl_stream_printf(" %-19s %s", tdp, rr);
+    if (rr && tcc) cctl_stream_printf(" %-19s %-19s %s", tdp, rr, tcc);
+    else if (rr) cctl_stream_printf(" %-19s %s", tdp, rr);
+    else if (tcc) cctl_stream_printf(" %-19s %s", tdp, tcc);
     else cctl_stream_printf(" %s", tdp);
     cctl_stream_printf("\n");
 }
@@ -841,24 +1002,35 @@ static void print_profile_table(void)
         if (len > name_width) name_width = len;
     }
     load_user_profiles();
+    int show_tcc = 0;
     for (int i = 0; i < user_profile_count; i++) {
         size_t len = strlen(user_profiles[i].name);
         if (len > name_width) name_width = len;
+        if (tcc_target_valid(user_profiles[i].tcc_target_c)) show_tcc = 1;
     }
-    if (show_rr)
+    if (show_rr && show_tcc)
+        cctl_stream_printf("      %s%-*s %-7s %-6s %-12s %-19s %-19s %-19s %s%s\n", C_BLD, (int)name_width,
+               "Profile", "EC code", "Turbo", "Governor", "EPP", "EC default TDP",
+               "Refresh", "TCC", C_RST);
+    else if (show_rr)
         cctl_stream_printf("      %s%-*s %-7s %-6s %-12s %-19s %-19s %s%s\n", C_BLD, (int)name_width,
                "Profile", "EC code", "Turbo", "Governor", "EPP", "EC default TDP",
                "Refresh", C_RST);
+    else if (show_tcc)
+        cctl_stream_printf("      %s%-*s %-7s %-6s %-12s %-19s %-19s %s%s\n", C_BLD, (int)name_width,
+               "Profile", "EC code", "Turbo", "Governor", "EPP", "EC default TDP",
+               "TCC", C_RST);
     else
         cctl_stream_printf("      %s%-*s %-7s %-6s %-12s %-19s %s%s\n", C_BLD, (int)name_width,
                "Profile", "EC code", "Turbo", "Governor", "EPP", "EC default TDP", C_RST);
     cctl_stream_printf("      %s", C_DIM);
     for (size_t i = 0; i < name_width; i++) cctl_stream_printf("─");
-    cctl_stream_printf(" ─────── ────── ──────────── ─────────────────── ───────────────────%s%s\n",
-           show_rr ? " ───────" : "", C_RST);
+    cctl_stream_printf(" ─────── ────── ──────────── ─────────────────── ───────────────────%s%s%s\n",
+           show_rr ? (show_tcc ? " ───────────────────" : " ───────") : "",
+           show_tcc ? " ───────" : "", C_RST);
     for (size_t i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]); i++) {
         const struct profile_def *p = &PROFILES[i];
-        char ec_code[8], rr_buf[16];
+        char ec_code[8], rr_buf[16], tcc_buf[16];
         snprintf(ec_code, sizeof(ec_code), "%d", p->gpu_profile);
         profile_table_row(prof_color_str(p->color), (int)name_width, p->name,
                           ec_code,
@@ -866,7 +1038,8 @@ static void print_profile_table(void)
                           p->gov,
                           p->epp,
                           p->ec_tdp,
-                          show_rr ? profile_rr_label(p->rr, rr_buf, sizeof(rr_buf)) : NULL);
+                          show_rr ? profile_rr_label(p->rr, rr_buf, sizeof(rr_buf)) : NULL,
+                          show_tcc ? profile_tcc_label(p->tcc_target_c, tcc_buf, sizeof(tcc_buf)) : NULL);
     }
     for (int i = 0; i < user_profile_count; i++) {
         const struct profile_def *p = &user_profiles[i];
@@ -881,7 +1054,7 @@ static void print_profile_table(void)
             else snprintf(pl2, sizeof(pl2), "--");
             snprintf(tdp, sizeof(tdp), "%s/%sW", pl1, pl2);
         }
-        char ec_code[16], rr_buf[16];
+        char ec_code[16], rr_buf[16], tcc_buf[16];
         if (p->gpu_profile >= 0) snprintf(ec_code, sizeof(ec_code), "%d", p->gpu_profile);
         else snprintf(ec_code, sizeof(ec_code), "--");
         profile_table_row(prof_color_str(p->color), (int)name_width, p->name,
@@ -890,7 +1063,8 @@ static void print_profile_table(void)
                           strcmp(p->gov, "skip") == 0 ? "--" : p->gov,
                           strcmp(p->epp, "skip") == 0 ? "--" : p->epp,
                           tdp,
-                          show_rr ? profile_rr_label(p->rr, rr_buf, sizeof(rr_buf)) : NULL);
+                          show_rr ? profile_rr_label(p->rr, rr_buf, sizeof(rr_buf)) : NULL,
+                          show_tcc ? profile_tcc_label(p->tcc_target_c, tcc_buf, sizeof(tcc_buf)) : NULL);
     }
     cctl_stream_printf("\n");
 }
@@ -927,6 +1101,10 @@ static int profile_apply(const struct profile_def *p)
         err++;
     if (profile_apply_refresh_rate(p) < 0)
         err++;
+    /* TCC last: an EC profile code makes the firmware reset the TCC
+     * offset, so the saved target must be applied after it to stick. */
+    if (tcc_target_valid(p->tcc_target_c) && set_tcc_target(p->tcc_target_c) < 0)
+        err++;
     return err ? -1 : 0;
 }
 
@@ -940,7 +1118,7 @@ static int profile_requires_fan_auto(const struct profile_def *p)
     if (!p) return 0;
     int ec_code = p->gpu_profile;
     if (ec_code < 0 && p->turbo == 1)
-        ec_code = cctl_live_ec_state(NULL, NULL);
+        ec_code = cctl_ec_code_from_cache(NULL, NULL);
     return ec_profile_needs_fan_auto(ec_code);
 }
 

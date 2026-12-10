@@ -1,6 +1,6 @@
 ---
 name: cctl
-description: Operate the installed cctl command-line application to inspect or change laptop power, fan, keyboard, display, battery, and GPU settings.
+description: Operate the installed cctl command-line application to inspect or change laptop power, fan, keyboard, display, battery, GPU, and TCC temperature settings.
 ---
 
 # Use the cctl application
@@ -24,6 +24,7 @@ If the user asks to create a fan curve or custom profile but the request is vagu
 - `cctl set <profile>` applies a built-in or custom profile; `cctl set` lists available names.
 - `cctl gov` and `cctl epp` show the current value and supported choices. Use only values cctl reports.
 - `cctl turbo on|off` controls Turbo. `cctl rapl <pl1> <pl2>` changes CPU power limits.
+- `cctl tcc` shows the current TCC target temperature read-only. `cctl tcc <target_c>` sets it: target is 37-100 °C, and cctl writes offset `100 - target` to the discovered `tcc_offset_degree_celsius` sysfs file (for example `cctl tcc 70` writes offset 30, `cctl tcc 90` writes offset 10). Targets below 50 °C are allowed but print a warning that they are not recommended — they make the CPU throttle hard and may make the system unstable (recommended range 55-98 °C); the same warning appears when a low target is applied via a custom profile or snapshot restore. Verify with bare `cctl tcc` or `cctl status` afterwards. Only supported Intel platforms expose that file; the bare form is safe anywhere. Applying an EC profile code makes the firmware reset the TCC offset, so custom profiles and snapshot restores apply the saved TCC target after the EC code (snapshot restore applies it last, after the fan curve). The EC code is identified only from the tuxedo_io cache everywhere (`status`, snapshot save/restore, fan-safety checks, RAPL ceiling, `cpumon`) — the TCC offset is never used for EC identification, so a custom `tcc` does not change the identified EC code. After a fresh boot the cache returns -1 until a profile is written through tuxedo_io: `status` then shows Mode `EC default` with EC Code `unknown (fresh boot: tuxedo_io cache cleared)`, and snapshots save `ec_profile_code=skip`.
 - EC codes `2` and `3` trigger fan-auto safety when applied. `--nosafe` bypasses it; use only on explicit request.
 
 EC profile codes are firmware modes managed by the laptop's built-in embedded controller (EC), not Linux governor or EPP settings.
@@ -98,13 +99,13 @@ cctl fancurve create --am quiet ...
 
 ### Non-interactive custom profiles
 
-`editconf` is interactive unless `--am` is supplied; `cctl editconf --am` prints the rules. Create with eight validated values:
+`editconf` is interactive unless `--am` is supplied; `cctl editconf --am` prints the rules. Create with nine validated values:
 
 ```sh
-cctl editconf --am --create quietcpu skip skip powersave balance_power skip skip skip
+cctl editconf --am --create quietcpu skip skip powersave balance_power skip skip skip skip
 ```
 
-Arguments are `<name> <ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh>`; use `skip` to leave a value unchanged. Delete by name, or pass the same fields:
+Arguments are `<name> <ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh> <tcc>`; use `skip` to leave a value unchanged. The legacy eight-field form without `<tcc>` is still accepted and stores `skip` for it. Delete by name, or pass the same fields:
 
 ```sh
 cctl editconf --am --delete quietcpu
@@ -112,10 +113,10 @@ cctl editconf --am --delete quietcpu
 
 `--create` appends a row and fails on duplicate names. To edit, preview with `cctl set <name> --dry-run`, delete, then recreate. Do not use `editconf` non-interactively without `--am`.
 
-Each non-comment row uses 5, 7, or 8 whitespace-separated fields:
+Each non-comment row uses 5, 7, 8, or 9 whitespace-separated fields:
 
 ```text
-name ec_code turbo governor epp [pl1_watts pl2_watts [refresh_rate]]
+name ec_code turbo governor epp [pl1_watts pl2_watts [refresh_rate [tcc_target_c]]]
 ```
 
 - `name`: max 31 characters from `A-Za-z0-9_-`; unique and not a built-in profile. At most 32 custom profiles.
@@ -123,6 +124,7 @@ name ec_code turbo governor epp [pl1_watts pl2_watts [refresh_rate]]
 - `governor` and `epp`: values from `cctl gov` and `cctl epp`, or `skip`.
 - `pl1_watts`: 1-45W, or up to 90W with EC code 2 or EC `skip`; `pl2_watts`: 1-115W and greater than PL1. Use `skip` to leave limits unchanged.
 - `refresh_rate`: a rate such as `165`, `lowest`, or `highest`, or `skip`.
+- `tcc_target_c`: a TCC target temperature from 37-100 (the offset `100 - target` is written, as with `cctl tcc`), or `skip`. It is applied after the EC code and refresh rate. To set it without PL1/PL2/refresh values, fill those columns with `skip`.
 
 Custom profiles are stored in `/var/lib/cctl/profiles.conf` (root-owned, world-readable). `cctl set` lists them; `cctl set <name> --dry-run` previews one. Manage them with `cctl editconf`; the older `/etc/cctl/profiles.conf` is not read. Invalid input prints `Invalid custom profile: line N: <reason>` and saves nothing.
 
@@ -151,7 +153,9 @@ running until interrupted, so it holds the terminal. In non-interactive use,
 always bound it with `timeout` (for example `timeout 3s`); exit status 124 is
 expected when the timeout stops it. The GPU monitor may report limited NVIDIA
 telemetry when the dGPU is asleep; do not force the GPU awake solely to obtain
-a sample unless the user asks.
+a sample unless the user asks. `cctl status` shows a `TCC Target` row, and
+`cctl status --json` includes `tcc_offset_c` and `tcc_target_c` (null when the
+offset is unavailable).
 
 ## Snapshots
 
@@ -167,8 +171,11 @@ cctl snap restore <name>
 cctl snap delete <name>
 ```
 
-Restore applies the saved curve state last: a snapshot with no saved curve stops
-an active curve, while a snapshot with a saved curve replaces it. Restore first
+Restore applies the saved curve state before the TCC target, which is applied
+last: a snapshot with no saved curve stops an active curve, while a snapshot
+with a saved curve replaces it. A saved TCC target is recorded from the live
+offset when the sysfs file exists; snapshots saved before TCC support was
+added restore with the TCC step skipped. Restore first
 sets both fans to AUTO even when a curve is active; `--nosafe` skips that
 step. `--mask fancurve` omits the saved curve state on save and leaves the
 current curve unchanged on restore; `--mask bat` masks both battery charge mode
@@ -179,7 +186,7 @@ skip it when the user explicitly requests that.
 Available mask fields are:
 
 ```text
-nvidia_clock nvidia_memclock ec_code turbo gov epp pl1 pl2
+nvidia_clock nvidia_memclock ec_code turbo gov epp pl1 pl2 tcc
 webcam mic rr scale bat kbe kbc kbb fn_lock fancurve
 ```
 

@@ -162,7 +162,7 @@ how to choose profile settings and includes examples and safety limits.
 | Battery and system info | `bat`, `status`, `--version` |
 | Monitors | `cpumon`, `gpumon` |
 | Display | `rr`, `scale` |
-| CPU controls | `turbo`, `gov`, `epp`, `rapl` |
+| CPU controls | `turbo`, `gov`, `epp`, `rapl`, `tcc` |
 | Snapshots | `snap` (alias `snapshot`; bare `snap` lists saved snapshots), actions `save`/`s`, `restore`/`r`, `view`/`v`, `delete`/`del` |
 | Application settings | `options` |
 | Help & Agent Skill | `--help`, `--am` |
@@ -189,7 +189,8 @@ To restore saved settings at startup, save them with `cctl snap save <name>` and
 configure your service manager (for example, systemd or runit) to run
 `cctl snap restore <name>`. Snapshots include battery charge mode and the active
 fan-curve settings and temperature/fan points, and restore that configuration
-last. Manual fan speeds are not saved. Curves do not start automatically at
+before the saved TCC target, which is applied last. Manual fan speeds are not
+saved. Curves do not start automatically at
 boot unless your startup setup restores a snapshot containing one.
 
 > **Caution:** cctl writes the EC directly. Don't run TCC (`tccd`), NBFC, or

@@ -614,6 +614,7 @@ static const struct command commands[] = {
     { "gov",            0, cmd_gov,             SEC_OVERRIDES, "<governor>",                       "Set a CPU frequency governor", NULL },
     { "epp",            0, cmd_epp,             SEC_OVERRIDES, "<value>",                          "Set CPU energy preference", NULL },
     { "rapl",           0, cmd_rapl,            SEC_OVERRIDES, "<pl1> <pl2>",                      "RAPL power limits (watts, use 'skip' to omit)", NULL },
+    { "tcc",            0, cmd_tcc,             SEC_OVERRIDES, "<target_c>",                       "TCC target temperature (offset = 100 - target; no arg: show current)", NULL },
 
     /* System */
     { "install",        0, cmd_install,         SEC_SYSTEM,    "[--force] [--noconfirm]",         "Install/upgrade system-wide + passwordless sudo", not_installed_systemwide },

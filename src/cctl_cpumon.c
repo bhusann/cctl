@@ -58,8 +58,8 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Shared live TCC/EC detector from cctl_platform.inc. */
-extern int cctl_live_ec_state(int *tcc_offset, int *prochot_c);
+/* Shared cache-only EC detector from cctl_platform.inc. */
+extern int cctl_ec_code_from_cache(int *cache_cleared, int *prochot_c);
 
 /* ------------------------------------------------------------------ layout */
 #define CCTL_MON_W 118            /* canvas size in cells */
@@ -591,7 +591,6 @@ static void draw_fan_panel(const CpuSnapshot *s, const Ui *u, double t)
     else              text_c(mx, y0 + 9, C_GREEN, 1, "\xE2\x97\x8F SPIN");
 
     /* heatsink fins + airflow that warms as it passes through */
-    text_l(x0 + 45, y0 + 1, C_DIM, 0, "AIRFLOW \xE2\x96\xB8");
     RGB hot = grad(G_TEMP, NSTOP(G_TEMP), clamp01(u->f_temp * 0.8 + 0.2));
     for (int ri = 0; ri < 4; ri++) {
         int y = y0 + 2 + ri * 2;
@@ -712,10 +711,6 @@ static void draw_group(const CpuSnapshot *s, const Ui *u, int y, int rows, int g
     if (act && navg > 0) hx += text_l(hx, y, C_TEXT, 1, "%.0f", avg);
     else                 hx += text_l(hx, y, C_DIM, 0, "--");
     text_l(hx, y, C_LABEL, 0, " MHz ");
-    if (act && s->turbo_known) {
-        if (s->turbo_on) text_r(x + W_R - 3, y, C_AMBER, 1, " \xE2\x96\xB2 TURBO ");
-        else             text_r(x + W_R - 3, y, C_LABEL, 0, " \xE2\x96\xBC NO TURBO ");
-    }
 
     int shown = rows * 2;
     for (int r = 0; r < rows; r++) for (int c = 0; c < 2; c++) {
@@ -1412,9 +1407,10 @@ static void live_poll(CpuSnapshot *s)
     for (int c = 0; c < s->ncore; c++) { int g = s->core_group[c]; if (s->core_mhz[c] > peak[g]) peak[g] = s->core_mhz[c]; }
     for (int g = 0; g < 2; g++) s->grp_max_mhz[g] = lim[g] > peak[g] ? lim[g] : peak[g];   /* never let a bar overflow */
 
-    /* Shared detector reads TCC sysfs first and falls back to the MSR. */
+    /* Shared detector: EC code from the tuxedo_io cache only; the
+     * PROCHOT temperature comes from the EC-code table. */
     int prochot_c = -1;
-    s->ec_code = cctl_live_ec_state(NULL, &prochot_c);
+    s->ec_code = cctl_ec_code_from_cache(NULL, &prochot_c);
     s->prochot_c = 0;
     s->prochot_ok = false;
     if (s->ec_code >= 0 && prochot_c > 0) {

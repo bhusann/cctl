@@ -334,18 +334,19 @@ static int editconf_install_helper(const char *src, uid_t owner)
 
 #define EDITCONF_RULES \
     "# Custom profiles: one profile per line; use 'skip' to leave a setting unchanged.\n" \
-    "# Fields: name ec_profile_code turbo governor epp [pl1_watts pl2_watts [refresh_rate]]\n" \
+    "# Fields: name ec_profile_code turbo governor epp [pl1_watts pl2_watts [refresh_rate [tcc_target_c]]]\n" \
     "# name: letters, numbers, hyphen, or underscore; max 31; unique; not a built-in profile.\n" \
     "# ec_profile_code: 0-3 or 'skip'. turbo: 0, 1, or 'skip'.\n" \
     "# governor/epp: a value from 'cctl gov'/'cctl epp', or 'skip'.\n" \
     "# pl1_watts: 1-45 W (90 W with EC code 2 or EC 'skip'), or 'skip' to leave unchanged.\n" \
     "# pl2_watts: 1-115 W, greater than PL1, or 'skip'.\n" \
     "# refresh_rate: a rate such as 165, lowest, highest, or 'skip'.\n" \
-    "# Rows have 5, 7, or 8 fields; at most 32 custom profiles; # comments are allowed.\n" \
+    "# tcc_target_c: target temperature 37-100 (written offset is 100 - target), or 'skip'.\n" \
+    "# Rows have 5, 7, 8, or 9 fields; at most 32 custom profiles; # comments are allowed.\n" \
     "# Agent mode:\n" \
     "#   cctl editconf --am\n" \
-    "#   cctl editconf --am --create <name> <ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh>\n" \
-    "#   cctl editconf --am --delete <name> [<ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh>]\n" \
+    "#   cctl editconf --am --create <name> <ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh> <tcc>\n" \
+    "#   cctl editconf --am --delete <name> [<ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh> <tcc>]\n" \
     "# Invalid rows are reported as: Invalid custom profile: line N: <reason>\n"
 
 static int editconf_make_temp(char *tmp_path, size_t path_size)
@@ -489,13 +490,20 @@ static int editconf_finish_combined(FILE *out, char **combined, char **old,
 
 static int editconf_make_agent_line(int argc, char **argv, char *line, size_t line_sz)
 {
-    if (argc != 12)
-        return fail("Usage: cctl editconf --am --create <name> <ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh>");
-    for (int i = 4; i < 12; i++) {
+    /* 9 fields (… <refresh> <tcc>), or the legacy 8-field form without
+     * <tcc>, which is stored with tcc 'skip'. */
+    if (argc != 12 && argc != 13)
+        return fail("Usage: cctl editconf --am --create <name> <ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh> <tcc>");
+    for (int i = 4; i < argc; i++) {
         if (!editconf_agent_field_safe(argv[i]))
             return editconf_agent_error("arguments must be non-empty single fields without whitespace");
     }
-    int n = snprintf(line, line_sz, "%s %s %s %s %s %s %s %s\n",
+    int n;
+    if (argc == 13)
+        n = snprintf(line, line_sz, "%s %s %s %s %s %s %s %s %s\n",
+                     argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11], argv[12]);
+    else
+        n = snprintf(line, line_sz, "%s %s %s %s %s %s %s %s skip\n",
                      argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11]);
     if (n < 0 || (size_t)n >= line_sz)
         return editconf_agent_error("profile row is too long");
@@ -510,7 +518,8 @@ static int user_profile_fields_equal(const struct user_profile_fields *a,
            strcmp(a->governor, b->governor) == 0 &&
            strcmp(a->epp, b->epp) == 0 &&
            a->pl1 == b->pl1 && a->pl2 == b->pl2 &&
-           strcmp(a->refresh, b->refresh) == 0;
+           strcmp(a->refresh, b->refresh) == 0 &&
+           a->tcc_target == b->tcc_target;
 }
 
 static int editconf_agent_create(int argc, char **argv)
@@ -559,10 +568,10 @@ static int editconf_agent_create(int argc, char **argv)
 
 static int editconf_agent_delete(int argc, char **argv)
 {
-    int full = argc == 12;
+    int full = argc == 12 || argc == 13;
     int name_only = argc == 5;
     if (!full && !name_only)
-        return fail("Usage: cctl editconf --am --delete <name> [<ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh>]");
+        return fail("Usage: cctl editconf --am --delete <name> [<ec> <turbo> <gov> <epp> <pl1> <pl2> <refresh> <tcc>]");
 
     char target_line[512];
     struct user_profile_fields target;
@@ -796,6 +805,13 @@ static int cmd_set_impl(int argc, char **argv)
             stream_printf(STREAM_DELAY_US, "  RAPL limits: PL1 %s; PL2 %s (preview only)\n", pl1, pl2);
         } else {
             stream_printf(STREAM_DELAY_US, "  RAPL limits: unchanged (use cctl rapl to change them)\n");
+        }
+        if (tcc_target_valid(p->tcc_target_c)) {
+            stream_printf(STREAM_DELAY_US, "  TCC target: %d°C (offset %d) (preview only)\n",
+                   p->tcc_target_c, tcc_offset_from_target(p->tcc_target_c));
+            tcc_warn_low_target(p->tcc_target_c);
+        } else {
+            stream_printf(STREAM_DELAY_US, "  TCC target: unchanged (use cctl tcc to change it)\n");
         }
         if (p->rr && *p->rr && strcmp(p->rr, "skip") != 0 && has_display_support()) {
             int lowest = strcmp(p->rr, "lowest") == 0;
@@ -1095,8 +1111,8 @@ static int cmd_turbo(int argc, char **argv)
 
     require_root(argc, argv);
 
-    int live_ec_code = enabled ? cctl_live_ec_state(NULL, NULL) : -1;
-    if (enabled && !nosafe && ec_profile_needs_fan_auto(live_ec_code)) {
+    int cache_ec_code = enabled ? cctl_ec_code_from_cache(NULL, NULL) : -1;
+    if (enabled && !nosafe && ec_profile_needs_fan_auto(cache_ec_code)) {
         struct fancurve_state curve_st;
         if (fc_is_running(&curve_st)) {
             fc_warn_active(&curve_st);
@@ -1298,6 +1314,43 @@ static int cmd_rapl(int argc, char **argv)
     /* Pass ≤ 0 to skip (set_rapl_limits treats pl1_w ≤ 0 as skip) */
     int rc = set_rapl_limits(skip_pl1 ? -1 : pl1, skip_pl2 ? -1 : pl2,
                              pl1_cap);
+    if (rc == 0) print_done();
+    return rc;
+}
+
+static int cmd_tcc(int argc, char **argv)
+{
+    if (argc < 3) {
+        int prev = g_stream_mode;
+        g_stream_mode = STREAM_MODE_LINE;
+        g_stream_line = 0;
+        int target_c = -1, offset = -1;
+        if (read_tcc_target(&target_c) == 0 && read_tcc_offset(&offset) == 0)
+            cctl_stream_printf("%sCurrent TCC target:%s %s%d°C%s (offset %d)\n\n",
+                   C_YLW, C_RST, C_CYN, target_c, C_RST, offset);
+        cctl_stream_printf("%sUsage:%s %scctl tcc <target_c>%s\n",
+               C_BLD, C_RST, C_CYN_BLD, C_RST);
+        cctl_stream_printf("  %sTarget temperature in °C (%d-%d); the written offset is %d - target.\n",
+               C_DIM, TCC_TARGET_MIN_C, TCC_TARGET_MAX_C, TCC_TARGET_MAX_C);
+        g_stream_mode = prev;
+        return 0;
+    }
+
+    if (argc > 3)
+        return fail("Unexpected extra argument '%s'", argv[3]);
+
+    int target_c;
+    if (safe_atoi(argv[2], &target_c) < 0 || !tcc_target_valid(target_c))
+        return fail("Invalid TCC target '%s' (use a temperature %d-%d)",
+                    argv[2], TCC_TARGET_MIN_C, TCC_TARGET_MAX_C);
+
+    char path[PATH_MAX];
+    if (find_tcc_offset_path(path, sizeof(path)) < 0)
+        return fail("TCC offset not available on this system (no %s sysfs file)",
+                    TCC_OFFSET_ATTR);
+
+    require_root(argc, argv);
+    int rc = set_tcc_target(target_c);
     if (rc == 0) print_done();
     return rc;
 }

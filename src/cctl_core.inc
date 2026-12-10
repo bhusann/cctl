@@ -1028,14 +1028,16 @@ static int mode_record_nvidia_clock(int memory_clock, int is_set, int min, int m
     return mode_runtime_write(&data);
 }
 
-/* Live TCC detection is shared with the standalone CPU monitor object. */
-int cctl_live_ec_state(int *tcc_offset, int *prochot_c);
+/* EC code from the tuxedo_io cache only (shared with the standalone CPU
+ * monitor object); -1 = cache cleared/unavailable. The TCC offset is
+ * never used to identify the EC code. */
+int cctl_ec_code_from_cache(int *cache_cleared, int *prochot_c);
 
-/* RAPL PL1 ceiling in watts: 45 normally; 90 only when live TCC detection
- * identifies EC profile code 2. */
+/* RAPL PL1 ceiling in watts: 45 normally; 90 only when the tuxedo_io
+ * cache identifies EC profile code 2. */
 static int rapl_pl1_ceiling(void)
 {
-    if (cctl_live_ec_state(NULL, NULL) == 2)
+    if (cctl_ec_code_from_cache(NULL, NULL) == 2)
         return 90;
     return 45;
 }

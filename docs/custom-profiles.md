@@ -10,15 +10,16 @@ your own names. Create or edit them with `cctl editconf`, then apply one with
 Use one profile per line. Lines beginning with `#` are comments.
 
 ```text
-# name       EC-code Turbo Governor  EPP                 PL1 PL2 Refresh
-quietwork    1       0     powersave balance_power       skip skip 40
-highcpu      2       1     powersave performance        90  115  165
+# name       EC-code Turbo Governor  EPP                 PL1 PL2 Refresh TCC
+quietwork    1       0     powersave balance_power       skip skip 40      skip
+highcpu      2       1     powersave performance        90  115  165      85
 ```
 
 The first five fields are required. Add both `PL1` and `PL2` to set power
-limits, then add the refresh rate if needed. If you want to set a refresh rate
-without changing power limits, use `skip skip` for those fields. Use `skip` for
-any setting you want to leave unchanged.
+limits, then add the refresh rate if needed, then the TCC target. If you want
+to set a refresh rate or TCC target without changing power limits, use
+`skip skip` for those fields. Use `skip` for any setting you want to leave
+unchanged.
 
 Names can use letters, numbers, hyphens, and underscores. Choose a name that
 does not match a built-in profile. If a profile does not appear in `cctl set`,
@@ -44,10 +45,11 @@ after all rows pass validation.
 | `PL1` | Watts, or `skip` | Set the sustained CPU power limit. |
 | `PL2` | Watts, or `skip` | Set the short-term CPU power limit. It must be higher than PL1 when both are set. |
 | `Refresh` | `lowest`, `highest`, a refresh rate such as `60` or `165`, or `skip` | Set the laptop display refresh rate when available. |
+| `TCC` | `37`–`100`, or `skip` | Set the TCC target temperature in °C (the written offset is `100 - target`, as with `cctl tcc`). Applied after the EC code and refresh rate. Targets below 50 °C warn when applied (not recommended; use 55–98 °C). |
 
-You can omit the optional power-limit fields and refresh rate when they are at
-the end of the line. To include a refresh rate without setting power limits,
-write `skip skip` before it.
+You can omit the optional power-limit, refresh, and TCC fields when they are at
+the end of the line. To include a refresh rate or TCC target without setting
+power limits, write `skip skip` before it.
 
 ## EC code defaults
 
