@@ -1148,6 +1148,7 @@ static struct {
     char name[96];
     char temp_path[256], crit_path[256];
     char rapl[256];
+    char tcc_path[PATH_MAX];
 } T;
 
 static void clean_cpu_name(char *s)
@@ -1275,6 +1276,38 @@ static void find_rapl(void)
     closedir(powercap);
 }
 
+static void find_tcc_path(void)
+{
+    DIR *pci = opendir("/sys/bus/pci/devices");
+    if (!pci) return;
+    struct dirent *ent;
+    while (!T.tcc_path[0] && (ent = readdir(pci)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char p[PATH_MAX];
+        if (!sysfs_join(p, sizeof p, "/sys/bus/pci/devices", ent->d_name)) continue;
+        if (!sysfs_join(p, sizeof p, p, "tcc_offset_degree_celsius")) continue;
+        if (access(p, R_OK) == 0)
+            snprintf(T.tcc_path, sizeof T.tcc_path, "%s", p);
+    }
+    closedir(pci);
+}
+
+static int read_live_prochot_c(int fallback_prochot_c)
+{
+    long long offset = -1;
+    if (T.tcc_path[0] && read_ll(T.tcc_path, &offset) && offset >= 0 && offset <= 63)
+        return 100 - (int)offset;
+
+    unsigned long long msr = 0;
+    if (read_msr(0, 0x1A2, &msr)) {
+        int target = (int)((msr >> 16) & 0xff);
+        int value = (int)((msr >> 24) & 0x3f);
+        if (target > 0 && target <= 125 && value < target)
+            return target - value;
+    }
+    return fallback_prochot_c;
+}
+
 static void topology_init(void)
 {
     memset(&T, 0, sizeof T);
@@ -1324,6 +1357,7 @@ static void topology_init(void)
     T.ncore = nseen;
     find_temp_sensor();
     find_rapl();
+    find_tcc_path();
 }
 
 /* Strip "-1" style garbage like [N/A]; returns kHz */
@@ -1407,13 +1441,15 @@ static void live_poll(CpuSnapshot *s)
     for (int c = 0; c < s->ncore; c++) { int g = s->core_group[c]; if (s->core_mhz[c] > peak[g]) peak[g] = s->core_mhz[c]; }
     for (int g = 0; g < 2; g++) s->grp_max_mhz[g] = lim[g] > peak[g] ? lim[g] : peak[g];   /* never let a bar overflow */
 
-    /* Shared detector: EC code from the tuxedo_io cache only; the
-     * PROCHOT temperature comes from the EC-code table. */
-    int prochot_c = -1;
-    s->ec_code = cctl_ec_code_from_cache(NULL, &prochot_c);
+    /* EC code comes strictly from the tuxedo_io cache; live PROCHOT reads
+     * the current TCC target (sysfs or MSR 0x1A2) and falls back to the
+     * EC-code table only when unavailable. */
+    int ec_prochot_c = -1;
+    s->ec_code = cctl_ec_code_from_cache(NULL, &ec_prochot_c);
+    int prochot_c = read_live_prochot_c(ec_prochot_c);
     s->prochot_c = 0;
     s->prochot_ok = false;
-    if (s->ec_code >= 0 && prochot_c > 0) {
+    if (prochot_c > 0) {
         s->prochot_c = prochot_c;
         s->prochot_ok = true;
     }

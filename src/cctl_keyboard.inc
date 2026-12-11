@@ -86,7 +86,7 @@ static const struct kbd_preset kbd_presets[] = {
     { "blue",         0,   0, 255 },
     { "coral",      255, 127,  80 },
     { "cyan",         0, 255, 255 },
-    { "green",        0, 200,   0 },
+    { "green",        0, 255,   0 },
     { "lime",       128, 255,   0 },
     { "orange",     255, 136,   0 },
     { "pink",       255,   0, 255 },

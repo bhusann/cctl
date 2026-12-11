@@ -246,12 +246,12 @@ cctl turbo on|off [--nosafe]    # Turbo ON sets fans to auto only in EC code 2/3
 cctl gov <governor>             # Available governors are read from the CPU driver
 cctl epp <preference>           # Available EPP choices are read from the CPU driver
 cctl rapl <pl1> <pl2>           # Set PL1/PL2 in watts (use 'skip' to omit one)
-cctl tcc [<target_c>]           # Show/set TCC target (°C 37-100; written offset is 100 - target)
+cctl tcc [<target_c>]           # Show/set max CPU temp limit in °C (37-100, e.g. 85 — not the offset; cctl writes 100 - target)
 ```
 >
 > **RAPL limits:** PL2 ≤ 115 W always. PL1 ≤ 45 W normally, up to **90 W while EC profile code 2 is active**.
 >
-> **TCC target:** targets below 50 °C are allowed but print a warning —
+> **TCC target:** pass the desired max CPU temperature in °C (for example `cctl tcc 85` for 85 °C), **not** the TCC offset — `cctl` converts it to the hardware offset (`100 - target`) automatically. Targets below 50 °C are allowed but print a warning —
 > they are not recommended, as they make the CPU throttle hard and may
 > make the system unstable (recommended range **55–98 °C**). The warning
 > also appears when a low target is applied via a profile or snapshot.

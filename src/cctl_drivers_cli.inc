@@ -14,15 +14,15 @@
  * ======================================================================== */
 
 #define DRIVERS_TARBALL     "drivers.tar.gz"
-#define DRIVERS_MIRROR_RAW  "https://raw.githubusercontent.com/bhusann/tuxedo-drivers-cctl-mirror/main/b21a1ea9c6f932240d7321b8d644a6e885e0b8aa3e406115bb878800021b5baf/drivers.tar.gz"
-#define DRIVERS_MIRROR_REPO "https://github.com/bhusann/tuxedo-drivers-cctl-mirror/blob/main/b21a1ea9c6f932240d7321b8d644a6e885e0b8aa3e406115bb878800021b5baf/drivers.tar.gz"
+#define DRIVERS_MIRROR_RAW  "https://raw.githubusercontent.com/bhusann/tuxedo-drivers-cctl-mirror/main/430d5f383b05a19932496eefd604c288454aba45f30410590c7e19ccca6edd1e/drivers.tar.gz"
+#define DRIVERS_MIRROR_REPO "https://github.com/bhusann/tuxedo-drivers-cctl-mirror/blob/main/430d5f383b05a19932496eefd604c288454aba45f30410590c7e19ccca6edd1e/drivers.tar.gz"
 /* SHA256 of drivers.tar.gz from the mirror repo, baked in at build time so
  * cctl only ever installs exactly these driver sources — a re-tarred or
  * swapped file with any other name/content is rejected. When the MIRROR's
  * drivers/ tree changes: re-tar deterministically, update THIS constant,
  * release a new cctl binary. (The driver sources
  * themselves live only in the mirror repo, not in this checkout.) */
-#define DRIVERS_SHA256      "b21a1ea9c6f932240d7321b8d644a6e885e0b8aa3e406115bb878800021b5baf"
+#define DRIVERS_SHA256      "430d5f383b05a19932496eefd604c288454aba45f30410590c7e19ccca6edd1e"
 
 /* Persistent driver cache: survives reboots so reinstall/uninstall works
  * offline with no tarball beside the binary and no typed path. /var/lib
@@ -614,7 +614,7 @@ static const struct command commands[] = {
     { "gov",            0, cmd_gov,             SEC_OVERRIDES, "<governor>",                       "Set a CPU frequency governor", NULL },
     { "epp",            0, cmd_epp,             SEC_OVERRIDES, "<value>",                          "Set CPU energy preference", NULL },
     { "rapl",           0, cmd_rapl,            SEC_OVERRIDES, "<pl1> <pl2>",                      "RAPL power limits (watts, use 'skip' to omit)", NULL },
-    { "tcc",            0, cmd_tcc,             SEC_OVERRIDES, "<target_c>",                       "TCC target temperature (offset = 100 - target; no arg: show current)", NULL },
+    { "tcc",            0, cmd_tcc,             SEC_OVERRIDES, "<target_c>",                       "Set max CPU temp limit in °C (37-100, e.g. 85 — not the offset; no arg: show current)", NULL },
 
     /* System */
     { "install",        0, cmd_install,         SEC_SYSTEM,    "[--force] [--noconfirm]",         "Install/upgrade system-wide + passwordless sudo", not_installed_systemwide },

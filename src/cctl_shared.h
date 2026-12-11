@@ -37,16 +37,28 @@ struct cctl_fan_telemetry {
     bool cpu_duty_valid, gpu_duty_valid, rpm_valid, cpu_temp_valid;
 };
 
-static inline int tuxedo_open_clevo(void)
+static inline int tuxedo_open_clevo_mode(int flags)
 {
-    int fd = open("/dev/tuxedo_io", O_RDWR | O_CLOEXEC);
+    int fd = open("/dev/tuxedo_io", flags | O_CLOEXEC);
     if (fd < 0) return -1;
     int is_clevo = 0;
     if (ioctl(fd, R_HWCHECK_CL, &is_clevo) < 0 || !is_clevo) {
+        int saved_errno = errno;
         close(fd);
+        errno = saved_errno ? saved_errno : ENODEV;
         return -1;
     }
     return fd;
+}
+
+static inline int tuxedo_open_clevo(void)
+{
+    return tuxedo_open_clevo_mode(O_RDWR);
+}
+
+static inline int tuxedo_open_clevo_ro(void)
+{
+    return tuxedo_open_clevo_mode(O_RDONLY);
 }
 
 /* Load ec_sys once per process when EC debugfs is missing and cctl is root. */

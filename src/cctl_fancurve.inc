@@ -1317,7 +1317,7 @@ static int fc_auto(int fd)
 
 static int fc_arm_auto_on_close(int fd)
 {
-    return tuxedo_io_version_ok(fd) ? ioctl(fd, W_CL_FAN_AUTO_ON_CLOSE, 0) : -1;
+    return tuxedo_io_is_custom(fd) ? ioctl(fd, W_CL_FAN_AUTO_ON_CLOSE, 0) : -1;
 }
 
 static int fc_auto_all_quiet(void)
@@ -2211,9 +2211,9 @@ static int fc_start(const struct fancurve_profile *prof)
     int fd = tuxedo_open_clevo();
     if (fd < 0)
         return fail("fan control requires /dev/tuxedo_io (run 'cctl drivers-manage')");
-    if (!tuxedo_io_version_ok(fd)) {
+    if (!tuxedo_io_is_custom(fd)) {
         close(fd);
-        return fail("fan curves require tuxedo_io 0.3.10 or newer for crash recovery; update the driver first");
+        return fail("fan curves require cctl's custom tuxedo_io driver (0.3.10 or newer) for crash recovery; update the driver first");
     }
     close(fd);
 

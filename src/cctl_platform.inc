@@ -1005,34 +1005,72 @@ static int status_prochot_temp_from_ec_code(int ec_code)
     }
 }
 
-/* The EC profile code comes only from the tuxedo_io cache (the last
- * profile written through tuxedo_io). The TCC offset is manually
- * changeable (cctl tcc), so it must never be used to identify the EC
- * code anywhere. Returns 0-3, or -1 when the cache is unavailable or
- * cleared; *cache_cleared (when given) is set only for the cleared
- * case: the ioctl succeeded and returned -1 (fresh boot/module reload,
- * no profile written through tuxedo_io yet). */
-int cctl_ec_code_from_cache(int *cache_cleared, int *prochot_c)
+/* The EC profile code comes from the tuxedo_io cache first, and falls
+ * back to cctl's self-recorded /run/cctl/mode entry when another driver
+ * without the cache ioctl is loaded. The TCC offset is never used to
+ * identify the EC code anywhere. Returns 0-3, or -1 when cleared or
+ * unavailable; *cache_cleared (when given) is set only when tuxedo_io
+ * succeeded and explicitly returned -1 (fresh boot/module reload). */
+static int cctl_ec_code_lookup(int *cache_cleared, int *prochot_c,
+                               int *from_self_record)
 {
     if (cache_cleared) *cache_cleared = 0;
     if (prochot_c) *prochot_c = -1;
+    if (from_self_record) *from_self_record = 0;
 
-    int profile_fd = tuxedo_open_clevo();
-    if (profile_fd < 0) return -1;
     int ec_code = -1;
-    if (tuxedo_io_version_ok(profile_fd)) {
-        int32_t last_profile = -1;
-        if (ioctl(profile_fd, R_CL_PERF_PROFILE, &last_profile) == 0) {
-            if (last_profile >= 0 && last_profile <= 3)
-                ec_code = last_profile;
-            else if (last_profile == -1 && cache_cleared)
-                *cache_cleared = 1;
+    int io_cache_cleared = 0;
+    int saved_errno = 0;
+    int profile_fd = tuxedo_open_clevo_ro();
+    if (profile_fd >= 0) {
+        if (tuxedo_io_is_custom(profile_fd)) {
+            /* R_CL_PERF_PROFILE encodes an 8-byte _IOR size while the driver
+             * writes a 32-bit int; use 8-byte storage and a -2 sentinel so
+             * drivers that leave the buffer untouched don't look cleared. */
+            union {
+                int32_t code;
+                uint64_t raw;
+            } last_profile = { .raw = 0 };
+            last_profile.code = -2;
+            if (ioctl(profile_fd, R_CL_PERF_PROFILE, &last_profile) == 0) {
+                if (last_profile.code >= 0 && last_profile.code <= 3)
+                    ec_code = last_profile.code;
+                else if (last_profile.code == -1)
+                    io_cache_cleared = 1;
+            } else {
+                saved_errno = errno;
+            }
+        } else {
+            saved_errno = errno;
+        }
+        close(profile_fd);
+    } else {
+        saved_errno = errno;
+    }
+
+    if (io_cache_cleared) {
+        if (cache_cleared) *cache_cleared = 1;
+        return -1;
+    }
+
+    if (ec_code < 0) {
+        struct mode_runtime_data mode_state;
+        if (mode_runtime_read(&mode_state) == 0 &&
+            mode_state.ec_code >= 0 && mode_state.ec_code <= 3) {
+            ec_code = mode_state.ec_code;
+            if (from_self_record) *from_self_record = 1;
         }
     }
-    close(profile_fd);
+
     if (ec_code >= 0 && prochot_c)
         *prochot_c = status_prochot_temp_from_ec_code(ec_code);
+    if (ec_code < 0 && saved_errno) errno = saved_errno;
     return ec_code;
+}
+
+int cctl_ec_code_from_cache(int *cache_cleared, int *prochot_c)
+{
+    return cctl_ec_code_lookup(cache_cleared, prochot_c, NULL);
 }
 
 static const char *status_inferred_mode(int ec_code,
@@ -1194,6 +1232,7 @@ static void query_cpu_max_freqs(int *p_max_mhz, int *e_max_mhz)
 }
 
 static int s_status_mode_has_aggressive = 0;
+static int s_status_ec_fallback_mode = 0;
 
 static void status_system(void)
 {
@@ -1211,9 +1250,10 @@ static void status_system(void)
     struct cpu_profile_state cpu_profile;
     read_cpu_profile(&cpu_profile);
 
-    int cache_cleared = 0;
-    int cache_code = cctl_ec_code_from_cache(&cache_cleared, NULL);
+    int cache_cleared = 0, from_self_record = 0;
+    int cache_code = cctl_ec_code_lookup(&cache_cleared, NULL, &from_self_record);
     int status_ec_code = cache_code;
+    s_status_ec_fallback_mode = from_self_record || (status_ec_code < 0 && !cache_cleared);
     if (status_ec_code >= 0) {
         const char *mode = status_inferred_mode(status_ec_code, &cpu_profile);
         if (strstr(mode, "aggressive"))
@@ -1229,11 +1269,13 @@ static void status_system(void)
                 json_field_null("tcc_offset_c");
                 json_field_null("tcc_target_c");
             }
-            json_field("ec_code_source", "tuxedo_io_cache");
+            json_field("ec_code_source",
+                       from_self_record ? "cctl_record" : "tuxedo_io_cache");
         } else {
             row("Mode:", "%s%s%s", C_CYN, mode, C_RST);
-            row("EC Code:", "%s%s%s (%d; tuxedo_io cache)", C_CYN,
-                gpu_profile_name(cache_code), C_RST, cache_code);
+            row("EC Code:", "%s%s%s (%d; %s)", C_CYN,
+                gpu_profile_name(cache_code), C_RST, cache_code,
+                from_self_record ? "cctl record" : "tuxedo_io cache");
         }
     } else {
         if (json_output) {
@@ -1258,8 +1300,8 @@ static void status_system(void)
             row("Mode:", "%sEC default%s", C_CYN, C_RST);
             row("EC Code:", "%sunknown (fresh boot: tuxedo_io cache cleared)%s", C_DIM, C_RST);
         } else {
-            row("Mode:", "%sunknown (tuxedo_io cache unavailable)%s", C_DIM, C_RST);
-            row("EC Code:", "%sunknown (tuxedo_io cache unavailable)%s", C_DIM, C_RST);
+            row("Mode:", "%sunknown (no tuxedo_io cache or cctl record)%s", C_DIM, C_RST);
+            row("EC Code:", "%sunknown (no tuxedo_io cache or cctl record)%s", C_DIM, C_RST);
         }
     }
 
@@ -1708,6 +1750,7 @@ static void status_battery(void)
 static void show_status(void)
 {
     s_status_mode_has_aggressive = 0;
+    s_status_ec_fallback_mode = 0;
     if (json_output) {
         json_first_field = 1;
         cctl_stream_putchar('{');
@@ -1726,7 +1769,14 @@ static void show_status(void)
             cctl_stream_printf("%sNote: Aggressive locks CPU clocks near max constantly; non-aggressive scales dynamically on demand (cool & quiet at idle).%s\n",
                    C_DIM, C_RST);
         }
-        cctl_stream_printf("%s** EC Code prefers the tuxedo_io cache.%s\n",
+        if (s_status_ec_fallback_mode) {
+            cctl_stream_printf("%s** EC Code reports the last settings applied through cctl, not direct live readings.%s\n",
+                   C_DIM, C_RST);
+        } else {
+            cctl_stream_printf("%s** EC Code uses the tuxedo_io cache from custom drivers (self-recorded, not direct reads).%s\n",
+                   C_DIM, C_RST);
+        }
+        cctl_stream_printf("%sOn fresh boot, the laptop defaults to EC code 3 (standard).%s\n",
                C_DIM, C_RST);
         cctl_stream_printf("%sNVIDIA clock values show the last settings applied through cctl, not live readings.%s\n\n",
                C_DIM, C_RST);

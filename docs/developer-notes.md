@@ -34,13 +34,17 @@ and permissions before atomically replacing `/var/lib/cctl/profiles.conf`.
 This uses cctl's installed passwordless sudo rule instead of nested
 `sudoedit`/`install` commands that would prompt separately for a password.
 
-### EC profile detection (cache only)
+### EC profile detection (cache & self-recorded fallback)
 
-`cctl_ec_code_from_cache()` returns the EC profile code only from the
-`tuxedo_io` cache. The TCC offset is never used for EC identification
-anywhere, because it is manually changeable (`cctl tcc`); it is read only
-for the TCC Target display, the snapshot `tcc_target_c` field, and
-`cctl tcc` itself. On the tested machine, the EC codes map to PROCHOT
+`cctl_ec_code_from_cache()` / `cctl_ec_code_lookup()` returns the EC profile
+code from the custom `tuxedo_io` cache first, and falls back to `cctl`'s
+self-recorded `/run/cctl/mode` (`ec_code=`) entry when another driver without
+the cache ioctl is installed. Neither source is a direct EC hardware read —
+both reflect the last profile written through `tuxedo_io` (or `cctl`) since
+boot/module load. The TCC offset is never used for EC identification anywhere,
+because it is manually changeable (`cctl tcc`); it is read only for the TCC
+Target display, the snapshot `tcc_target_c` field, `cpumon`'s live `PROCHOT`,
+and `cctl tcc` itself. On the tested machine, the EC codes map to PROCHOT
 temperatures as follows:
 
 | EC code | Profile | PROCHOT temperature |
@@ -50,21 +54,29 @@ temperatures as follows:
 | 2 | High performance | 98°C |
 | 3 | Standard | 87°C |
 
-The cache records profile writes made through `tuxedo_io` since module
-load; it does not observe Fn-key, firmware, or other driver changes. A
-cache reply of `-1` is a recognized cleared state (fresh boot/module
-reload, nothing written yet): `cctl status` shows Mode `EC default` and
-EC Code `unknown (fresh boot: tuxedo_io cache cleared)` (JSON mode
-`"EC default"`, `ec_code` null, `ec_code_source` =
-`tuxedo_io_cache_cleared`), and snapshots save `ec_profile_code=skip`.
-Device/ioctl/version failures and out-of-range values are unavailable
-(`-1` without the cleared flag) and show as `unknown (tuxedo_io cache
-unavailable)`. Cache reads are version-gated because older drivers
-silently accept unknown ioctls.
+The `tuxedo_io` cache records profile writes made through `tuxedo_io` since
+module load; it does not observe Fn-key, firmware, or direct-EC changes. A
+cache reply of `-1` is a recognized cleared state (fresh boot/module reload,
+nothing written yet): `cctl status` shows Mode `EC default` and EC Code
+`unknown (fresh boot: tuxedo_io cache cleared)` (JSON mode `"EC default"`,
+`ec_code` null, `ec_code_source` = `tuxedo_io_cache_cleared`), and snapshots
+save `ec_profile_code=skip`. When the `tuxedo_io` cache ioctl is unavailable
+(older driver, other `tuxedo_io` fork without `R_CL_PERF_PROFILE`, or module
+not loaded), `cctl` falls back to the self-recorded `ec_code` in
+`/run/cctl/mode` (written on successful `set_gpu_profile()`, just like NVIDIA
+clock locks; JSON `ec_code_source` = `cctl_record`), and shows
+`unknown (no tuxedo_io cache or cctl record)` if nothing has been recorded yet.
+Custom `tuxedo_io` identification (`tuxedo_io_is_custom()`) checks the read-only
+`/sys/module/tuxedo_io/parameters/cctl_custom_driver` marker first, and falls
+back to the legacy `R_MOD_VERSION >= 0.3.10` check (`tuxedo_io_version_ok()`)
+so existing `0.3.10` driver installs remain compatible while preventing older
+drivers from silently accepting unknown ioctls; cache reads also use a `-2`
+sentinel so untouched buffers are treated as unavailable rather than cleared.
 
 The mode label in `cctl status` is inferred from the EC code and current CPU
-governor/EPP; it is not a separately stored EC mode. The runtime state file
-does not contain an EC profile code.
+governor/EPP; it is not a separately stored EC mode. `/run/cctl/mode` records
+NVIDIA clock locks and, as a fallback for drivers without `R_CL_PERF_PROFILE`,
+the last `ec_code` written through `cctl`.
 
 The profile names and PROCHOT temperatures above are specific to the
 tested EC and CPU. The load-test results document records the per-code
@@ -72,9 +84,10 @@ TCC offsets and lists P-core and E-core frequencies in MHz.
 
 ### `cpumon` thermal state
 
-The `PROCHOT` value in JSON is inferred from the cache EC code (table
-above). The terminal `STATE` label does not classify temperature against
-those profile
+The `PROCHOT` value in JSON reads the live TCC target (`tcc_offset_degree_celsius`
+sysfs or `IA32_TEMPERATURE_TARGET` MSR `0x1A2`) and falls back to the cache EC
+code (table above) only when unavailable. The terminal `STATE` label does not
+classify temperature against those profile
 thresholds. It uses live hardware throttle flags when available and treats
 power readings near RAPL limits as estimates. Current classification order in
 `src/cctl_cpumon.c` is:
@@ -277,12 +290,16 @@ under `/var/lib/cctl/fancurves/`.
 ### EC profile cache
 
 `R_CL_PERF_PROFILE` reports the last performance profile written through
-`tuxedo_io` since module load, or `-1` when the cache is cleared (fresh
-boot/module load, nothing written yet). Fn-key, firmware, and other
-driver writes are outside this cache. All EC identification — `cctl
+`tuxedo_io` since module load (a driver-side cache, not a direct EC read), or
+`-1` when the cache is cleared (fresh boot/module load, nothing written yet).
+Fn-key, firmware, and direct-EC writes are outside this cache. Whenever
+`set_gpu_profile()` succeeds, `cctl` also self-records the EC code in
+`/run/cctl/mode` alongside NVIDIA clock locks. All EC identification — `cctl
 status`, snapshot save/restore, profile/turbo fan-safety, the RAPL PL1
-ceiling, and `cpumon` — goes through `cctl_ec_code_from_cache()` and uses
-only this cache; `-1` (cleared or unavailable) yields unknown in status
+ceiling, and `cpumon` — goes through `cctl_ec_code_from_cache()` /
+`cctl_ec_code_lookup()`, preferring the `tuxedo_io` cache and falling back to
+`/run/cctl/mode` when another driver lacks `R_CL_PERF_PROFILE`. When both are
+absent (or `tuxedo_io` explicitly reports `-1`), it yields unknown in status
 and `skip` in snapshots, with no TCC-offset fallback anywhere.
 
 ## Keyboard Backlight Driver

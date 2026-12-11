@@ -772,15 +772,15 @@ static int safe_atoi(const char *str, int *out)
 }
 
 /* ========================================================================
- * RUNTIME GPU CLOCK RECORD (/run/cctl/mode)
+ * RUNTIME MODE RECORD (/run/cctl/mode)
  * ========================================================================
- * This file records only NVIDIA core and memory clock locks. EC code and mode
- * are read live from the CPU's TCC offset; display scale is read live from
- * X11. `/run` is tmpfs, cleared on reboot, so this is runtime bookkeeping,
- * not a persistent snapshot.
+ * This file records NVIDIA core/memory clock locks and, as a fallback for
+ * drivers without the custom tuxedo_io cache ioctl, the last EC profile
+ * code written through cctl. `/run` is tmpfs, cleared on reboot, so this
+ * is runtime bookkeeping, not a persistent snapshot.
  *
  * /run/cctl is root-owned (0700); read paths refuse symlinks and updates
- * replace the file atomically so unprivileged users cannot spoof clock data. */
+ * replace the file atomically so unprivileged users cannot spoof data. */
 #ifndef MODE_FILE
 #define MODE_FILE "/run/cctl/mode"
 #endif
@@ -791,11 +791,13 @@ static int safe_atoi(const char *str, int *out)
 struct mode_runtime_data {
     int core_clock_known, core_clock_set, core_clock_min, core_clock_max;
     int mem_clock_known, mem_clock_set, mem_clock_min, mem_clock_max;
+    int ec_code; /* 0-3 when self-recorded by cctl; -1 = unset */
 };
 
 static void mode_runtime_init(struct mode_runtime_data *data)
 {
     memset(data, 0, sizeof(*data));
+    data->ec_code = -1;
 }
 
 static void mode_runtime_parse_clock(const char *line, int *known, int *set,
@@ -826,6 +828,17 @@ static void mode_runtime_write_clock(char *buf, size_t size, size_t *len,
         *len += (size_t)n;
 }
 
+static void mode_runtime_parse_ec_code(const char *value, int *ec_code)
+{
+    if (strcmp(value, "skip") == 0) {
+        *ec_code = -1;
+        return;
+    }
+    int code;
+    if (safe_atoi(value, &code) == 0 && code >= 0 && code <= 3)
+        *ec_code = code;
+}
+
 static int mode_runtime_read(struct mode_runtime_data *data)
 {
     mode_runtime_init(data);
@@ -849,6 +862,10 @@ static int mode_runtime_read(struct mode_runtime_data *data)
         mode_runtime_parse_clock(lines[1] + 7, &data->mem_clock_known,
                                  &data->mem_clock_set, &data->mem_clock_min,
                                  &data->mem_clock_max);
+        for (size_t i = 2; i < count; i++) {
+            if (strncmp(lines[i], "ec_code=", 8) == 0)
+                mode_runtime_parse_ec_code(lines[i] + 8, &data->ec_code);
+        }
     } else if (count >= 5) {
         /* Read old runtime files once so GPU locks survive a binary upgrade. */
         mode_runtime_parse_clock(lines[3], &data->core_clock_known,
@@ -873,7 +890,7 @@ static int mode_runtime_write(const struct mode_runtime_data *data)
     if (fd < 0) return -1;
     fchmod(fd, 0600);
 
-    char buf[128];
+    char buf[192];
     size_t len = 0;
     mode_runtime_write_clock(buf, sizeof(buf), &len, "core",
                              data->core_clock_known, data->core_clock_set,
@@ -881,6 +898,13 @@ static int mode_runtime_write(const struct mode_runtime_data *data)
     mode_runtime_write_clock(buf, sizeof(buf), &len, "memory",
                              data->mem_clock_known, data->mem_clock_set,
                              data->mem_clock_min, data->mem_clock_max);
+    {
+        int n = (data->ec_code >= 0 && data->ec_code <= 3)
+            ? snprintf(buf + len, sizeof(buf) - len, "ec_code=%d\n", data->ec_code)
+            : snprintf(buf + len, sizeof(buf) - len, "ec_code=skip\n");
+        if (n > 0 && (size_t)n < sizeof(buf) - len)
+            len += (size_t)n;
+    }
     size_t offset = 0;
     while (offset < len) {
         ssize_t written = write(fd, buf + offset, len - offset);
@@ -1028,9 +1052,18 @@ static int mode_record_nvidia_clock(int memory_clock, int is_set, int min, int m
     return mode_runtime_write(&data);
 }
 
-/* EC code from the tuxedo_io cache only (shared with the standalone CPU
- * monitor object); -1 = cache cleared/unavailable. The TCC offset is
- * never used to identify the EC code. */
+static int mode_record_ec_code(int ec_code)
+{
+    struct mode_runtime_data data;
+    if (mode_runtime_read(&data) != 0)
+        mode_runtime_init(&data);
+    data.ec_code = (ec_code >= 0 && ec_code <= 3) ? ec_code : -1;
+    return mode_runtime_write(&data);
+}
+
+/* EC code from the tuxedo_io cache (or cctl's /run/cctl/mode fallback when
+ * another driver lacks the cache ioctl); -1 = cleared/unavailable. The TCC
+ * offset is never used to identify the EC code. */
 int cctl_ec_code_from_cache(int *cache_cleared, int *prochot_c);
 
 /* RAPL PL1 ceiling in watts: 45 normally; 90 only when the tuxedo_io

@@ -401,9 +401,12 @@ static int set_tcc_target(int target_c)
 #define W_CL_FAN_AUTO_ON_CLOSE 0x0000EE16
 
 #define CCTL_TUXEDO_MIN_VERSION "0.3.10"
+#define CCTL_TUXEDO_CUSTOM_PARAM "/sys/module/tuxedo_io/parameters/cctl_custom_driver"
 
 #include "cctl_shared.h"
 
+/* Legacy version-gate compatibility layer for older custom tuxedo_io installs
+ * that predate the cctl_custom_driver sysfs marker. */
 static int tuxedo_io_version_ok(int fd)
 {
     char version[64] = {0};
@@ -417,6 +420,16 @@ static int tuxedo_io_version_ok(int fd)
     return major > min_major ||
            (major == min_major && (minor > min_minor ||
             (minor == min_minor && patch >= min_patch)));
+}
+
+/* Identify cctl's custom tuxedo_io driver: check the read-only
+ * cctl_custom_driver sysfs parameter first, then fall back to the legacy
+ * R_MOD_VERSION >= 0.3.10 compatibility check. */
+static int tuxedo_io_is_custom(int fd)
+{
+    if (read_sysfs_long(CCTL_TUXEDO_CUSTOM_PARAM, -1) == 1)
+        return 1;
+    return tuxedo_io_version_ok(fd);
 }
 
 static const char *gpu_profile_name(int profile)
@@ -450,8 +463,10 @@ static int set_gpu_profile(int profile)
 
     cctl_stream_printf("  EC profile code: %s (%d)%s\n", gpu_profile_name(profile), profile, snapshot_applied_tag());
 
-    if (set_gpu_profile_tuxedo(profile) == 0)
+    if (set_gpu_profile_tuxedo(profile) == 0) {
+        (void)mode_record_ec_code(profile);
         return 0;
+    }
 
     cctl_stream_fprintf(stderr, "  Warning: tuxedo_io not available, EC profile code not set\n");
     return 0; /* non-fatal: CPU settings still applied */
