@@ -836,6 +836,53 @@ static int rr_extreme_index(const struct display_info *info, int highest)
     return idx >= 0 ? idx : 0;
 }
 
+/* Index of the supported rate closest to target (equivalent to midpoint
+ * thresholds between sorted rates for any rate_count >= 1). */
+static int rr_closest_index(const struct display_info *info, double target)
+{
+    int best_idx = -1;
+    double best_diff = 0.0;
+    for (int i = 0; i < info->rate_count; i++) {
+        double candidate = strtod(info->available_rates[i], NULL);
+        if (!isfinite(candidate) || candidate <= 0.0) continue;
+        double diff = fabs(candidate - target);
+        if (best_idx < 0 || diff < best_diff - 1e-9) {
+            best_diff = diff;
+            best_idx = i;
+        }
+    }
+    return best_idx >= 0 ? best_idx : 0;
+}
+
+/* Resolve a plain numeric refresh rate against the internal display's live
+ * xrandr rate list. Returns 1 and writes the nearest supported rate when it is
+ * not an exact match; returns 0 when unchanged (exact match, keyword, or no panel). */
+static int resolve_internal_refresh_rate_with_info(const struct display_info *info,
+                                                   const char *rate_str,
+                                                   char *out, size_t out_sz)
+{
+    if (!info || !info->internal || info->rate_count == 0)
+        return 0;
+    if (!rate_str || !*rate_str || strcmp(rate_str, "skip") == 0 ||
+        strcmp(rate_str, "lowest") == 0 || strcmp(rate_str, "highest") == 0)
+        return 0;
+
+    char *end = NULL;
+    errno = 0;
+    double req = strtod(rate_str, &end);
+    if (errno != 0 || end == rate_str || *end != '\0' || !isfinite(req) || req <= 0.0)
+        return 0;
+
+    int idx = rr_closest_index(info, req);
+    const char *avail_str = info->available_rates[idx];
+    double avail = strtod(avail_str, NULL);
+    if (!isfinite(avail) || avail <= 0.0 || fabs(avail - req) < 0.05)
+        return 0;
+
+    int n = snprintf(out, out_sz, "%s", avail_str);
+    return (n > 0 && (size_t)n < out_sz) ? 1 : 0;
+}
+
 static int profile_apply_refresh_rate(const struct profile_def *p)
 {
     if (!p || !p->rr || !*p->rr || strcmp(p->rr, "skip") == 0)
@@ -993,20 +1040,8 @@ static void pin_to_e_cores(void)
  * STATUS
  * ======================================================================== */
 
-/* PROCHOT temperature for each EC profile code (tested machine). */
-static int status_prochot_temp_from_ec_code(int ec_code)
-{
-    switch (ec_code) {
-        case 2:  return 98; /* high performance */
-        case 3:  return 87; /* standard */
-        case 1:  return 85; /* powersave */
-        case 0:  return 90; /* silent */
-        default: return -1;
-    }
-}
-
 /* The EC profile code comes from the tuxedo_io cache first, and falls
- * back to cctl's self-recorded /run/cctl/mode entry when another driver
+ * back to cctl's self-recorded /run/cctl/mode entry when a non-custom or official driver
  * without the cache ioctl is loaded. The TCC offset is never used to
  * identify the EC code anywhere. Returns 0-3, or -1 when cleared or
  * unavailable; *cache_cleared (when given) is set only when tuxedo_io

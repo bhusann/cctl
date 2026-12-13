@@ -263,11 +263,11 @@ static int set_rapl_limits(int pl1_w, int pl2_w, int pl1_cap)
  * devices rather than hard-coding an address like 00:04.0. */
 #define TCC_TARGET_MAX_C 100
 #define TCC_TARGET_MIN_C 37
-/* Targets below this stay allowed but warn: they throttle the CPU hard
- * and can make the system unstable. 55-98°C is the recommended range. */
-#define TCC_TARGET_LOW_WARN_C         50
+/* Targets outside the 55-90°C recommended range stay allowed but warn:
+ * below 55°C throttles hard and may destabilize the system; above 90°C
+ * (91-100°C) may cause the CPU to overheat. */
 #define TCC_TARGET_RECOMMENDED_MIN_C  55
-#define TCC_TARGET_RECOMMENDED_MAX_C  98
+#define TCC_TARGET_RECOMMENDED_MAX_C  90
 #define TCC_OFFSET_ATTR  "tcc_offset_degree_celsius"
 
 static int tcc_target_valid(int target_c)
@@ -280,17 +280,39 @@ static int tcc_offset_from_target(int target_c)
     return TCC_TARGET_MAX_C - target_c;
 }
 
-/* Warn (but still apply) when a very low TCC target is set: it makes
- * the CPU throttle hard and can make the system unstable. */
-static void tcc_warn_low_target(int target_c)
+/* PROCHOT / default TCC target temperature for each EC profile code (tested machine). */
+static int status_prochot_temp_from_ec_code(int ec_code)
 {
-    if (target_c >= TCC_TARGET_LOW_WARN_C) return;
+    switch (ec_code) {
+        case 2:  return 98; /* high performance */
+        case 3:  return 87; /* standard */
+        case 1:  return 85; /* powersave */
+        case 0:  return 90; /* silent */
+        default: return -1;
+    }
+}
+
+/* Warn (but still apply) when a TCC target outside 55-90°C is set. */
+static void tcc_warn_target(int target_c)
+{
+    int too_low = target_c < TCC_TARGET_RECOMMENDED_MIN_C;
+    int too_high = target_c > TCC_TARGET_RECOMMENDED_MAX_C;
+    if (!too_low && !too_high) return;
+
+    int prev_mode = g_stream_error_mode;
+    int prev_line = g_stream_error_line;
+    g_stream_error_mode = STREAM_MODE_LINE;
+    g_stream_error_line = 0;
     cctl_stream_fprintf(stderr,
-            "  %sWarning: TCC target %d°C is below %d°C. This is not recommended: "
-            "it will make the CPU throttle hard and may make the system unstable. "
-            "Recommended range is %d-%d°C.%s\n", C_RED,
-            target_c, TCC_TARGET_LOW_WARN_C,
-            TCC_TARGET_RECOMMENDED_MIN_C, TCC_TARGET_RECOMMENDED_MAX_C, C_RST);
+            "  %sWarning%s: A TCC target of %d°C is %s the recommended range (%d°C–%d°C). "
+            "Settings will still be applied, but %s.\n",
+            C_RED, C_RST, target_c,
+            too_low ? "below" : "above",
+            TCC_TARGET_RECOMMENDED_MIN_C, TCC_TARGET_RECOMMENDED_MAX_C,
+            too_low ? "this may make the system unstable"
+                    : "this may cause the CPU to overheat");
+    g_stream_error_mode = prev_mode;
+    g_stream_error_line = prev_line;
 }
 
 /* Find the first PCI device exposing tcc_offset_degree_celsius.
@@ -376,7 +398,7 @@ static int set_tcc_target(int target_c)
         return -1;
     }
 
-    tcc_warn_low_target(target_c);
+    tcc_warn_target(target_c);
 
     if (old_offset >= 0 && old_offset != offset)
         cctl_stream_printf("  TCC target: %d°C (offset %d) -> %d°C (offset %d)%s\n",
@@ -1017,11 +1039,10 @@ static void print_profile_table(void)
         if (len > name_width) name_width = len;
     }
     load_user_profiles();
-    int show_tcc = 0;
+    int show_tcc = 1;
     for (int i = 0; i < user_profile_count; i++) {
         size_t len = strlen(user_profiles[i].name);
         if (len > name_width) name_width = len;
-        if (tcc_target_valid(user_profiles[i].tcc_target_c)) show_tcc = 1;
     }
     if (show_rr && show_tcc)
         cctl_stream_printf("      %s%-*s %-7s %-6s %-12s %-19s %-19s %-19s %s%s\n", C_BLD, (int)name_width,
@@ -1045,8 +1066,11 @@ static void print_profile_table(void)
            show_tcc ? " ───────" : "", C_RST);
     for (size_t i = 0; i < sizeof(PROFILES) / sizeof(PROFILES[0]); i++) {
         const struct profile_def *p = &PROFILES[i];
-        char ec_code[8], rr_buf[16], tcc_buf[16];
+        char ec_code[8], rr_buf[48], tcc_buf[16];
         snprintf(ec_code, sizeof(ec_code), "%d", p->gpu_profile);
+        int tcc_c = tcc_target_valid(p->tcc_target_c)
+            ? p->tcc_target_c
+            : status_prochot_temp_from_ec_code(p->gpu_profile);
         profile_table_row(prof_color_str(p->color), (int)name_width, p->name,
                           ec_code,
                           p->turbo ? "ON" : "OFF",
@@ -1054,7 +1078,7 @@ static void print_profile_table(void)
                           p->epp,
                           p->ec_tdp,
                           show_rr ? profile_rr_label(p->rr, rr_buf, sizeof(rr_buf)) : NULL,
-                          show_tcc ? profile_tcc_label(p->tcc_target_c, tcc_buf, sizeof(tcc_buf)) : NULL);
+                          show_tcc ? profile_tcc_label(tcc_c, tcc_buf, sizeof(tcc_buf)) : NULL);
     }
     for (int i = 0; i < user_profile_count; i++) {
         const struct profile_def *p = &user_profiles[i];
@@ -1069,7 +1093,7 @@ static void print_profile_table(void)
             else snprintf(pl2, sizeof(pl2), "--");
             snprintf(tdp, sizeof(tdp), "%s/%sW", pl1, pl2);
         }
-        char ec_code[16], rr_buf[16], tcc_buf[16];
+        char ec_code[16], rr_buf[48], tcc_buf[16];
         if (p->gpu_profile >= 0) snprintf(ec_code, sizeof(ec_code), "%d", p->gpu_profile);
         else snprintf(ec_code, sizeof(ec_code), "--");
         profile_table_row(prof_color_str(p->color), (int)name_width, p->name,

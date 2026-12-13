@@ -915,7 +915,7 @@ static void cctl_snapshot_preview_restore(const char *name,
         snprintf(value, sizeof(value), "%d°C (offset %d)", st->tcc_target_c,
                  tcc_offset_from_target(st->tcc_target_c));
         cctl_stream_printf("  %-22s %s\n", "TCC target", value);
-        tcc_warn_low_target(st->tcc_target_c);
+        tcc_warn_target(st->tcc_target_c);
     } else SNAPSHOT_PREVIEW("TCC target", "skip (not saved)");
 
     if (st->core_clock_known < 0) SNAPSHOT_PREVIEW("NVIDIA core clock", "skip (not saved)");
@@ -1701,7 +1701,7 @@ static int cctl_snapshot_restore(const char *name, const struct cctl_snapshot_da
     if (st->tcc_target_c >= 0) {
         int cur_target = -1;
         if (read_tcc_target(&cur_target) == 0 && cur_target == st->tcc_target_c) {
-            tcc_warn_low_target(st->tcc_target_c);
+            tcc_warn_target(st->tcc_target_c);
             cctl_stream_printf("  TCC target: %d°C (offset %d)%s\n", st->tcc_target_c,
                                tcc_offset_from_target(st->tcc_target_c),
                                snapshot_unchanged_tag());

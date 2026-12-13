@@ -426,6 +426,18 @@ static void print_done(void)
     stream_text("Done.", STREAM_DELAY_US);
 }
 
+/* Return 1 if argv[start..argc-1] contains --help, -h, or help. */
+static int args_has_help(int argc, char **argv, int start)
+{
+    for (int i = start; i < argc; i++) {
+        if (strcmp(argv[i], "--help") == 0 ||
+            strcmp(argv[i], "-h") == 0 ||
+            strcmp(argv[i], "help") == 0)
+            return 1;
+    }
+    return 0;
+}
+
 #define require_root(argc, argv) do { self_elevate(argc, argv); } while (0)
 
 /* Parse --nosafe flag and collect up to max_args positional arguments starting at argv[2].
@@ -1062,7 +1074,7 @@ static int mode_record_ec_code(int ec_code)
 }
 
 /* EC code from the tuxedo_io cache (or cctl's /run/cctl/mode fallback when
- * another driver lacks the cache ioctl); -1 = cleared/unavailable. The TCC
+ * a non-custom or official driver lacks the cache ioctl); -1 = cleared/unavailable. The TCC
  * offset is never used to identify the EC code. */
 int cctl_ec_code_from_cache(int *cache_cleared, int *prochot_c);
 
@@ -1381,7 +1393,7 @@ static int mux_switch(int noconfirm)
     stream_printf(STREAM_DELAY_US, "%sReboot to apply.%s\n", C_YLW, C_RST);
     if (target == MUX_VAL_DGPU && has_display_support()) {
         stream_printf(STREAM_DELAY_US,
-               "X11 may start at 40 Hz after reboot; run 'cctl rr 165' to restore 165 Hz.\n");
+               "X11 may start at the lowest refresh rate after reboot; use 'cctl rr' to switch to a higher rate.\n");
     }
     g_stream_mode = prev_stream_mode;
     return 0;

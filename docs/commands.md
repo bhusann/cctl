@@ -251,10 +251,11 @@ cctl tcc [<target_c>]           # Show/set max CPU temp limit in °C (37-100, e.
 >
 > **RAPL limits:** PL2 ≤ 115 W always. PL1 ≤ 45 W normally, up to **90 W while EC profile code 2 is active**.
 >
-> **TCC target:** pass the desired max CPU temperature in °C (for example `cctl tcc 85` for 85 °C), **not** the TCC offset — `cctl` converts it to the hardware offset (`100 - target`) automatically. Targets below 50 °C are allowed but print a warning —
-> they are not recommended, as they make the CPU throttle hard and may
-> make the system unstable (recommended range **55–98 °C**). The warning
-> also appears when a low target is applied via a profile or snapshot.
+> **TCC target:** pass the desired max CPU temperature in °C (for example `cctl tcc 85` for 85 °C), **not** the TCC offset — `cctl` converts it to the hardware offset (`100 - target`) automatically. Targets below 55 °C or above 90 °C (`91–100 °C`) are allowed but print a warning —
+> they are outside the recommended range (**55–90 °C**): settings will still
+> be applied, but targets below 55 °C may make the system unstable and targets
+> above 90 °C may cause the CPU to overheat. The warning
+> also appears when such a target is applied via a profile or snapshot.
 
 ### Application Settings (Options)
 Application settings persist across reboots in `/var/lib/cctl/settings`:

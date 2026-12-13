@@ -38,7 +38,7 @@ This uses cctl's installed passwordless sudo rule instead of nested
 
 `cctl_ec_code_from_cache()` / `cctl_ec_code_lookup()` returns the EC profile
 code from the custom `tuxedo_io` cache first, and falls back to `cctl`'s
-self-recorded `/run/cctl/mode` (`ec_code=`) entry when another driver without
+self-recorded `/run/cctl/mode` (`ec_code=`) entry when a non-custom or official driver without
 the cache ioctl is installed. Neither source is a direct EC hardware read —
 both reflect the last profile written through `tuxedo_io` (or `cctl`) since
 boot/module load. The TCC offset is never used for EC identification anywhere,
@@ -129,11 +129,11 @@ limits and do not prove that a limit caused throttling.
   The snapshot's saved curve configuration is applied before the saved TCC
   target, which is applied last (an EC code resets the firmware TCC offset).
   Code is in `cctl_snapshot_restore()` and `cctl_snapshot_apply_fan_safety()`.
-- TCC targets below 50 °C remain valid (37–100 °C) but warn on apply:
-  `tcc_warn_low_target()` in `set_tcc_target()` (and snapshot restore's
-  already-set path, plus profile/snapshot dry-run previews) states they
-  are not recommended because they throttle hard and may destabilize
-  the system; recommended range is 55–98 °C.
+- TCC targets outside 55–90 °C remain valid (37–100 °C) but warn on apply:
+  `tcc_warn_target()` in `set_tcc_target()` (and snapshot restore's
+  already-set path, plus profile/snapshot dry-run previews) warns that targets
+  below 55 °C may make the system unstable and targets above 90 °C (91–100 °C)
+  may cause the CPU to overheat.
 
 ### RAPL limits
 
@@ -298,7 +298,7 @@ Fn-key, firmware, and direct-EC writes are outside this cache. Whenever
 status`, snapshot save/restore, profile/turbo fan-safety, the RAPL PL1
 ceiling, and `cpumon` — goes through `cctl_ec_code_from_cache()` /
 `cctl_ec_code_lookup()`, preferring the `tuxedo_io` cache and falling back to
-`/run/cctl/mode` when another driver lacks `R_CL_PERF_PROFILE`. When both are
+`/run/cctl/mode` when a non-custom or official driver lacks `R_CL_PERF_PROFILE`. When both are
 absent (or `tuxedo_io` explicitly reports `-1`), it yields unknown in status
 and `skip` in snapshots, with no TCC-offset fallback anywhere.
 

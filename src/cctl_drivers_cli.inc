@@ -940,7 +940,7 @@ int main(int argc, char **argv)
 
     if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0 ||
         strcmp(argv[1], "-v") == 0) {
-        cctl_stream_printf("cctl %s\n", CCTL_VERSION);
+        cctl_stream_printf("CCTL - v%s\n", CCTL_VERSION);
         return 0;
     }
 

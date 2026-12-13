@@ -1130,7 +1130,7 @@ static int cmd_status(int argc, char **argv)
 
 static int cmd_rr(int argc, char **argv)
 {
-    if (argc < 3) {
+    if (argc < 3 || args_has_help(argc, argv, 2)) {
         int prev = g_stream_mode;
         g_stream_mode = STREAM_MODE_LINE;
         g_stream_line = 0;

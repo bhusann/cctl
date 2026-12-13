@@ -44,8 +44,8 @@ after all rows pass validation.
 | `EPP` | Any value shown by `cctl epp`, or `skip` | Set the CPU's performance versus efficiency preference. |
 | `PL1` | Watts, or `skip` | Set the sustained CPU power limit. |
 | `PL2` | Watts, or `skip` | Set the short-term CPU power limit. It must be higher than PL1 when both are set. |
-| `Refresh` | `lowest`, `highest`, a refresh rate such as `60` or `165`, or `skip` | Set the laptop display refresh rate when available. |
-| `TCC` | `37`–`100`, or `skip` | Desired max CPU temperature in °C (for example `85` for 85 °C — **not** the TCC offset; cctl converts it to hardware offset `100 - target`, as with `cctl tcc`). Applied after the EC code and refresh rate. Targets below 50 °C warn when applied (not recommended; use 55–98 °C). |
+| `Refresh` | `lowest`, `highest`, a refresh rate such as `60` or `165`, or `skip` | Set the laptop display refresh rate when available. When saving, if a numeric rate does not exactly match the panel's `xrandr` rates (for example `33`), `cctl` resolves the nearest supported rate using midpoints and saves that rate (such as `40.00`) directly in the config. |
+| `TCC` | `37`–`100`, or `skip` | Desired max CPU temperature in °C (for example `85` for 85 °C — **not** the TCC offset; cctl converts it to hardware offset `100 - target`, as with `cctl tcc`). Applied after the EC code and refresh rate. Targets below 55 °C or above 90 °C warn when applied (recommended range is 55–90 °C). |
 
 You can omit the optional power-limit, refresh, and TCC fields when they are at
 the end of the line. To include a refresh rate or TCC target without setting
